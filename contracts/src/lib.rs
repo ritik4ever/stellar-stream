@@ -823,20 +823,26 @@ impl StellarStreamContract {
     ///
     /// The subtraction `vested - claimed_amount` is performed with `checked_sub` and
     /// saturates to `0` on underflow, so the return value is always non-negative.
+    ///
+    /// # Authority and accounting invariant
+    ///
+    /// This is a read-only view: it requires no signature and never writes stream
+    /// state, balances, or events.  The authoritative signer for moving funds is
+    /// checked by [`claim`], which requires the recorded `recipient` to authorize
+    /// before any state or balance change.  The returned value is clamped to the
+    /// unclaimed portion of `total_amount`, so `claimed_amount + claimable` never
+    /// exceeds `total_amount`.
     pub fn claimable(env: Env, stream_id: u64, at_time: u64) -> i128 {
         let stream = read_stream(&env, stream_id);
-        let vested = vested_amount(&stream, at_time);
-        vested
-            .checked_sub(stream.claimed_amount)
-            .unwrap_or(0)
-            .max(0)
+        claimable_for_stream(&stream, at_time)
     }
 
     /// Batch variant of [`claimable`].  Returns a map of stream_id → claimable
     /// amount for up to 20 stream IDs at once.  Unknown stream IDs map to `0`.
     ///
     /// Applies the same edge-case rules as [`claimable`]: floor rounding,
-    /// saturating-to-zero `checked_sub`, and cancel/pause clamping.
+    /// saturating-to-zero `checked_sub`, cancel/pause clamping, and the
+    /// `claimed_amount + claimable <= total_amount` invariant.
     pub fn get_claimable_batch(env: Env, stream_ids: Vec<u64>, at_time: u64) -> Map<u64, i128> {
         if stream_ids.len() > 20 {
             panic!("too many stream ids");
@@ -846,13 +852,7 @@ impl StellarStreamContract {
             let stream_opt: Option<Stream> =
                 env.storage().persistent().get(&DataKey::Stream(stream_id));
             let amount = match stream_opt {
-                Some(stream) => {
-                    let vested = vested_amount(&stream, at_time);
-                    vested
-                        .checked_sub(stream.claimed_amount)
-                        .unwrap_or(0)
-                        .max(0)
-                }
+                Some(stream) => claimable_for_stream(&stream, at_time),
                 None => 0,
             };
             result.set(stream_id, amount);
@@ -908,6 +908,10 @@ impl StellarStreamContract {
         recipient: Address,
         amount: i128,
     ) -> Result<i128, ContractError> {
+        // Authenticate the caller before reading or changing any stream state.
+        // The signer must be the recipient recorded on the stored stream.
+        recipient.require_auth();
+
         if amount <= 0 {
             panic!("amount must be positive");
         }
@@ -916,7 +920,6 @@ impl StellarStreamContract {
         if stream.recipient != recipient {
             panic!("recipient mismatch");
         }
-        recipient.require_auth();
 
         let now = env.ledger().timestamp();
 
@@ -944,7 +947,7 @@ impl StellarStreamContract {
             return Err(ContractError::ClaimTooFrequent);
         }
 
-        let claimable_now = Self::claimable(env.clone(), stream_id, now);
+        let claimable_now = claimable_for_stream(&stream, now);
 
         if amount > claimable_now {
             panic!("amount exceeds claimable");
@@ -1583,6 +1586,19 @@ where
 /// builds computed `total_amount.checked_mul(elapsed).unwrap_or(0)`, which made
 /// any amount large enough to overflow the product vest as `0` for the whole
 /// life of the stream — an escrowed-but-never-claimable stream.  See #1124.
+/// Computes the claimable amount for `stream` at `at_time`.
+///
+/// The result is the clamped vested amount minus what has already been claimed,
+/// so `stream.claimed_amount + claimable_for_stream(stream, at_time)` never
+/// exceeds `stream.total_amount` for any valid stream state.  A malformed state
+/// with `claimed_amount > total_amount` yields `0` rather than a negative value.
+fn claimable_for_stream(stream: &Stream, at_time: u64) -> i128 {
+    let total = stream.total_amount.max(0);
+    let claimed = stream.claimed_amount.max(0);
+    let vested = vested_amount(stream, at_time).clamp(0, total);
+    vested.saturating_sub(claimed).max(0)
+}
+
 fn vested_amount(stream: &Stream, at_time: u64) -> i128 {
     let effective_now = if stream.paused {
         stream.pause_started_at.unwrap_or(at_time)
