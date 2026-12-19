@@ -1,5 +1,3 @@
-import { useMemo } from "react";
-
 interface CliffMarkerProps {
   startAt: number;
   cliffSeconds: number;
@@ -8,56 +6,55 @@ interface CliffMarkerProps {
 }
 
 export function CliffMarker({ startAt, cliffSeconds, durationSeconds, now }: CliffMarkerProps) {
-  if (cliffSeconds === 0 || cliffSeconds === undefined) {
-    return null;
-  }
-
   const cliffTimestamp = startAt + cliffSeconds;
-  const cliffPercentage = (cliffSeconds / durationSeconds) * 100;
-  const hasReachedCliff = now >= cliffTimestamp;
-
-  const cliffDate = useMemo(() => {
-    return new Date(cliffTimestamp * 1000).toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    });
-  }, [cliffTimestamp]);
-
-  const cliffDaysFromStart = Math.ceil(cliffSeconds / (24 * 3600));
+  const cliffDate = new Date(cliffTimestamp * 1000);
+  const validSchedule =
+    Number.isFinite(cliffDate.getTime()) &&
+    Number.isFinite(durationSeconds) &&
+    durationSeconds > 0 &&
+    cliffSeconds >= 0 &&
+    cliffSeconds <= durationSeconds;
+  const fraction = validSchedule ? cliffSeconds / durationSeconds : 0;
+  const boundary = fraction === 0 ? "at stream start" : fraction === 1 ? "at stream end" : "after stream start";
 
   return (
-    <div className="cliff-marker-container" style={{ position: "relative", width: "100%" }}>
+    <div className="cliff-marker-container">
       <div
-        className={`cliff-marker ${hasReachedCliff ? "cliff-reached" : "cliff-pending"}`}
-        style={{
-          position: "absolute",
-          left: `${cliffPercentage}%`,
-          top: "-20px",
-          transform: "translateX(-50%)",
-          width: "2px",
-          height: "8px",
-          backgroundColor: hasReachedCliff ? "#10b981" : "#f59e0b",
-          transition: "background-color 0.3s ease",
-        }}
-        title={`Cliff reached on ${cliffDate} (${cliffDaysFromStart} days from start)`}
-      />
-      <div
-        className="cliff-label"
-        style={{
-          position: "absolute",
-          left: `${cliffPercentage}%`,
-          top: "-32px",
-          transform: "translateX(-50%)",
-          fontSize: "0.75rem",
-          fontWeight: "500",
-          color: hasReachedCliff ? "#10b981" : "#f59e0b",
-          whiteSpace: "nowrap",
-          pointerEvents: "none",
-        }}
+        tabIndex={0}
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        style={{ overflowWrap: "anywhere", marginBottom: "0.5rem" }}
       >
-        📍
+        {validSchedule ? (
+          <>
+            <strong>Cliff {boundary}</strong>{fraction === 0 ? " (no waiting period) " : " "}
+            <time dateTime={cliffDate.toISOString()}>
+              {cliffDate.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "long", timeZone: "UTC" })}
+            </time>
+            {" · "}
+            {fraction.toLocaleString("en-US", { style: "percent", maximumFractionDigits: 2 })} vested at the cliff
+            {" · "}
+            {now >= cliffTimestamp ? "Reached" : "Pending"}
+          </>
+        ) : (
+          "Cliff details are unavailable for this schedule. Check back after the next refresh."
+        )}
       </div>
+      {validSchedule && (
+        <div aria-hidden="true" style={{ position: "relative", height: "6px" }}>
+          <span
+            className="cliff-marker"
+            style={{
+              position: "absolute",
+              left: `clamp(0px, calc(${fraction * 100}% - 1px), calc(100% - 2px))`,
+              width: "2px",
+              height: "6px",
+              backgroundColor: "currentColor",
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

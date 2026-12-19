@@ -66,12 +66,11 @@ export function useClaimBatch(
         const { amounts } = await getClaimableBatch(streamIds);
         if (runIdRef.current !== runId) return [];
 
-        const claimable = inputs
-          .map((input) => ({
-            ...input,
-            amount: amounts[input.streamId] ?? 0,
-          }))
-          .filter((input) => input.amount > 0);
+        const preview = inputs.map((input) => ({
+          ...input,
+          amount: amounts[input.streamId] ?? 0,
+        }));
+        const claimable = preview.filter((input) => input.amount > 0);
 
         const totalClaimable = claimable.reduce((sum, i) => sum + i.amount, 0);
         const assetCodes = new Set(claimable.map((i) => i.assetCode));
@@ -81,7 +80,7 @@ export function useClaimBatch(
         setState({
           phase: "ready",
           claimableByStreamId: Object.fromEntries(
-            claimable.map((i) => [i.streamId, i.amount]),
+            preview.map((i) => [i.streamId, i.amount]),
           ),
           totalClaimable,
           assetLabel,

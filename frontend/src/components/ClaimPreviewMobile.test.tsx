@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, within, fireEvent } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { ClaimBatchModal } from "./ClaimBatchModal";
@@ -143,6 +143,40 @@ describe("Claim preview mobile responsiveness on narrow screens (SSB-2026-064)",
     const confirmPartialBtn = screen.getByTestId("claim-confirm-btn");
     expect(confirmPartialBtn).toHaveTextContent("Confirm partial claim");
     expect(confirmPartialBtn).toHaveStyle({ minHeight: "44px", minWidth: "44px" });
+  });
+
+  it("shows every selected stream and keeps partial confirmation operable at large text sizes", () => {
+    const eligible = "stream-".padEnd(80, "1");
+    const alreadyClaimed = "stream-".padEnd(80, "2");
+    const onConfirm = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <div style={{ width: "320px", fontSize: "200%" }}>
+        <ClaimBatchModal
+          state={{
+            ...baseReadyState,
+            claimableByStreamId: { [eligible]: 125.5432, [alreadyClaimed]: 0 },
+          }}
+          streamCount={2}
+          onConfirm={onConfirm}
+          onClose={onClose}
+        />
+      </div>
+    );
+
+    const selected = screen.getByRole("list", { name: "Selected streams" });
+    const [eligibleRow, claimedRow] = within(selected).getAllByRole("listitem");
+    expect(eligibleRow).toHaveTextContent(eligible);
+    expect(eligibleRow).toHaveTextContent("Claimable: 125.5432");
+    expect(claimedRow).toHaveTextContent(alreadyClaimed);
+    expect(claimedRow).toHaveTextContent("No balance available to claim");
+    expect(screen.getByTestId("claim-preview-summary")).toHaveTextContent("125.5432 USDC");
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm partial claim" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("handles wallet signature rejection with responsive error recovery controls at 320px and 768px widths", () => {

@@ -2137,8 +2137,28 @@ input {
   }
 }
 
+/* Keep the claim details and actions reachable at narrow widths and large text sizes. */
+.claim-preview-streams {
+  margin: 0;
+  padding-inline-start: 1.25em;
+  min-width: 0;
+}
+
+.claim-preview-streams li + li {
+  margin-block-start: 0.5em;
+}
+
+.claim-preview-modal-panel .modal-actions button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* ── Claim preview modal mobile responsiveness (SSB-2026-064) ── */
 .claim-preview-modal-panel {
+  grid-template-columns: minmax(0, 1fr);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
   max-width: 440px;
   width: 100%;
   box-sizing: border-box;
@@ -2151,7 +2171,7 @@ input {
   }
 
   .claim-preview-modal-panel .modal-actions {
-    flex-direction: column-reverse;
+    flex-direction: column;
     width: 100%;
   }
 

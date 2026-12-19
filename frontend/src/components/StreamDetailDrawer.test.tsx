@@ -156,6 +156,7 @@ describe('StreamDetailDrawer', () => {
             assetCode: 'USDC',
             totalAmount: 1000,
             durationSeconds: 86400,
+            cliffSeconds: streamRequests === 1 ? 0 : 86400,
             startAt: 1700000000,
             createdAt: 1699990000,
             progress: {
@@ -186,12 +187,15 @@ describe('StreamDetailDrawer', () => {
 
     await waitFor(() => expect(screen.getByText('Unable to refresh stream')).toBeInTheDocument());
     expect(screen.getByText('Refresh failed')).toBeInTheDocument();
+    expect(screen.getByText('Cliff at stream start')).toBeInTheDocument();
     expect(screen.getByText('Stream created')).toBeInTheDocument();
     expect(screen.queryByText('Cancel Stream')).not.toBeInTheDocument();
     expect(screen.queryByText('⏸ Pause')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByText('Retry'));
     await waitFor(() => expect(screen.getByText('Cancel Stream')).toBeInTheDocument());
+    expect(screen.getByText('Cliff at stream end')).toBeInTheDocument();
+    expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
   // ── Pause button visibility ───────────────────────────────────────────────
