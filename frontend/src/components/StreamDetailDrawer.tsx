@@ -108,6 +108,7 @@ export function StreamDetailDrawer({
   const [stream, setStream] = useState<Stream | null>(null);
   const [history, setHistory] = useState<StreamEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorKind, setErrorKind] = useState<"missing" | "load" | "refresh" | null>(null);
   const [canceling, setCanceling] = useState(false);
@@ -125,10 +126,11 @@ export function StreamDetailDrawer({
     const ctrl = new AbortController();
     abortRef.current = ctrl;
 
-    setLoading(true);
-    setError(null);
-    setErrorKind(null);
+    setRefreshing(refresh);
     if (!refresh) {
+      setLoading(true);
+      setError(null);
+      setErrorKind(null);
       setStream(null);
       setHistory([]);
     }
@@ -139,6 +141,8 @@ export function StreamDetailDrawer({
         getStreamHistory(id, ctrl.signal),
       ]);
       if (ctrl.signal.aborted) return;
+      setError(null);
+      setErrorKind(null);
       setStream(s);
       setHistory(Array.isArray(h) ? h : []);
     } catch (err) {
@@ -155,7 +159,10 @@ export function StreamDetailDrawer({
         setErrorKind("load");
       }
     } finally {
-      if (!ctrl.signal.aborted) setLoading(false);
+      if (!ctrl.signal.aborted) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -272,6 +279,7 @@ export function StreamDetailDrawer({
     stream?.progress.status === "paused";
 
   const hasActions =
+    !refreshing &&
     errorKind !== "refresh" &&
     !isFinalised &&
     (!!onCancel || showPause || showResume);
@@ -324,6 +332,7 @@ export function StreamDetailDrawer({
                 <button
                   type="button"
                   className="retry-btn"
+                  disabled={refreshing}
                   onClick={() => fetchData(streamId, errorKind === "refresh")}
                   style={{ marginTop: "0.5rem" }}
                 >
@@ -450,8 +459,8 @@ export function StreamDetailDrawer({
                     {stream.progress.vestedAmount} / {stream.totalAmount} {stream.assetCode} vested
                   </span>
                 </div>
-                <div style={{ position: "relative", padding: "0.5rem 0", width: "100%", overflowX: "hidden" }}>
-                  {stream.cliffSeconds != null && stream.cliffSeconds > 0 && (
+                <div style={{ position: "relative", padding: "0.5rem 0", width: "100%" }}>
+                  {stream.cliffSeconds != null && (
                     <CliffMarker
                       startAt={stream.startAt}
                       cliffSeconds={stream.cliffSeconds}

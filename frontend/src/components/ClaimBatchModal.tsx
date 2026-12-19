@@ -108,6 +108,19 @@ export function ClaimBatchModal({
               {summaryLabel}
             </p>
 
+            {state.phase === "ready" && claimableEntries.length > 0 && (
+              <ul className="claim-preview-streams" aria-label="Selected streams">
+                {claimableEntries.map(([streamId, amount]) => (
+                  <li key={streamId}>
+                    <div>Stream {streamId}</div>
+                    <div>
+                      {amount > 0 ? `Claimable: ${amount}` : "No balance available to claim"}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+
             {state.phase === "ready" && isZeroClaimable && (
               <div
                 className="boundary-notice boundary-notice--zero"
