@@ -68,3 +68,35 @@ Prometheus exposes `reconciliation_outcome`, `reconciliation_latency_ms`, and `r
 - [x] No wallet secrets, private keys, RPC URLs, or full credentials are logged.
 - [x] Existing reconciliation return values, retry behavior, transaction rollback, and early-break recovery are preserved.
 - [x] Tests: `backend/src/services/reconciliationOutcome.test.ts`, `backend/src/services/streamStore.reconcile.test.ts`, `backend/src/services/reconciliationJob.test.ts`.
+
+## 6. Pending Soroban transactions
+
+The create and cancel request paths record the signed transaction hash before
+submitting it to RPC. Each record has an opaque reference. The request holds
+a 60-second lease while it submits and polls, and the reconciliation worker
+can claim the record when that lease expires or when a deferred poll becomes
+due. Replicas must use the same database for leases to coordinate them.
+
+A worker that claims a pending record only looks up the original hash. It
+does not sign or submit a transaction. An RPC error or `NOT_FOUND` leaves
+the outcome pending and schedules another lookup. Only an on-chain
+`SUCCESS` or `FAILED` response can finalize the record. The database
+requires both the current lease token and an unexpired lease for the
+transition. A late response from an old owner cannot overwrite the stored
+outcome or emit a second finalization event.
+
+- `reconciliation_transaction_pending` carries `outcome: "pending"` and
+  `reason: "awaiting_confirmation"` or `"lease_expired"`.
+- `reconciliation_transaction_finalized` carries `outcome: "succeeded"` or
+  `"failed"` after that terminal outcome is stored.
+- Both events carry `reference` for tracing. They omit the transaction hash,
+  envelope, RPC URL and provider response. Operators can use the reference
+  to find the durable `reconciliation_transactions` row if a process stops
+  after the database update but before writing its log.
+
+An API response with `TRANSACTION_PENDING` includes the same reference and
+means the request could not confirm the chain outcome. During bulk
+cancellation the individual result carries the pending error message and
+reference. The terminal transaction outcome describes the chain response.
+Stream history and local stream repair continue through the existing
+indexer and reconciliation paths.
