@@ -400,6 +400,19 @@ export function initDb(): void {
     CREATE TABLE IF NOT EXISTS allowed_assets (
       code TEXT PRIMARY KEY
     );
+
+    CREATE TABLE IF NOT EXISTS reconciliation_transactions (
+      hash TEXT PRIMARY KEY,
+      reference TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'succeeded', 'failed')),
+      lease_token TEXT,
+      lease_expires_at INTEGER NOT NULL,
+      next_poll_at INTEGER NOT NULL,
+      finalized_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS reconciliation_transactions_pending
+      ON reconciliation_transactions (next_poll_at, reference)
+      WHERE status = 'pending';
   `);
 
   if (!isPostgres()) {

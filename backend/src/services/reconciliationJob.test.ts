@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const reconcileMock = vi.hoisted(() => vi.fn());
+const reconcilePendingMock = vi.hoisted(() => vi.fn());
 const getOnChainStreamCountMock = vi.hoisted(() => vi.fn());
 const correlationMock = vi.hoisted(() => ({
   getCorrelationId: vi.fn(),
@@ -14,6 +15,7 @@ const loggerMock = vi.hoisted(() => ({
 
 vi.mock("./streamStore", () => ({
   reconcileMissingStreams: reconcileMock,
+  reconcilePendingStreamTransactions: reconcilePendingMock,
   getOnChainStreamCount: getOnChainStreamCountMock,
 }));
 
@@ -37,6 +39,7 @@ describe("reconciliationJob – missing stream detection", () => {
     vi.resetModules();
     vi.clearAllMocks();
     reconcileMock.mockResolvedValue(0);
+    reconcilePendingMock.mockResolvedValue(undefined);
     getOnChainStreamCountMock.mockResolvedValue(0);
   });
 
@@ -51,6 +54,21 @@ describe("reconciliationJob – missing stream detection", () => {
     startReconciliationJob(60000);
     await vi.advanceTimersByTimeAsync(0);
     expect(reconcileMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues stream backfill when pending transaction reconciliation fails", async () => {
+    reconcilePendingMock.mockRejectedValueOnce(new Error("RPC timeout"));
+    const { startReconciliationJob } = await import("./reconciliationJob");
+
+    startReconciliationJob(60000);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reconcilePendingMock).toHaveBeenCalledTimes(1);
+    expect(reconcileMock).toHaveBeenCalledTimes(1);
+    expect(loggerMock.error).toHaveBeenCalledWith(
+      { errorKind: "timeout" },
+      "failed to reconcile pending Soroban transactions",
+    );
   });
 
   it("runs each cycle in a generated correlation context for log linking", async () => {
@@ -99,7 +117,7 @@ describe("reconciliationJob – missing stream detection", () => {
     startReconciliationJob(5000);
 
     // Let the initial async call start without resolving
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
 
     // Interval fires while first call is still pending
     await vi.advanceTimersByTimeAsync(5000);

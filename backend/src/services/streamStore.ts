@@ -7,6 +7,7 @@ import {
   Address,
   TimeoutInfinite,
   TransactionBuilder,
+  type Transaction,
   Networks,
   Account,
   xdr,
@@ -43,6 +44,11 @@ import {
   type ReconciliationErrorKind,
   type ReconciliationSignalContext,
 } from "./reconciliationOutcome";
+
+import {
+  reconcilePendingTransactions,
+  submitTrackedTransaction,
+} from "./reconciliationTransactions";
 
 export {
   SorobanSubmitError,
@@ -813,6 +819,10 @@ export async function reconcileStream(
   }
 }
 
+export async function reconcilePendingStreamTransactions(): Promise<void> {
+  if (rpcServer) await reconcilePendingTransactions(rpcServer.getTransaction.bind(rpcServer));
+}
+
 export async function reconcileMissingStreams(): Promise<number> {
   const startedAt = Date.now();
   const latencyMs = () => Math.max(0, Date.now() - startedAt);
@@ -1030,22 +1040,9 @@ export async function createStream(input: StreamInput): Promise<StreamRecord> {
     const preparedTx = await rpcServer.prepareTransaction(txToSimulate);
     preparedTx.sign(serverKeypair);
 
-    const sendRes = await retryWithBackoff(() => rpcServer!.sendTransaction(preparedTx));
-    if (sendRes.status !== "PENDING") {
-      throw new Error("Failed to send transaction: " + JSON.stringify(sendRes));
-    }
-
-    let txResult;
-    let attempts = 0;
-    while (attempts < 10) {
-      txResult = await retryWithBackoff(() => rpcServer!.getTransaction(sendRes.hash));
-      if (txResult.status !== "NOT_FOUND") break;
-      await new Promise((r) => setTimeout(r, 1000));
-      attempts++;
-    }
-
-    if (txResult?.status !== "SUCCESS" || !txResult.returnValue) {
-      throw new Error("Tx failed on chain: " + JSON.stringify(txResult));
+    const txResult = await submitTrackedTransaction(rpcServer, preparedTx);
+    if (txResult.status !== "SUCCESS" || !txResult.returnValue) {
+      throw new Error("Soroban stream creation did not return a confirmed stream ID");
     }
 
     const streamIdVal = scValToNative(txResult.returnValue);
@@ -1530,10 +1527,10 @@ export async function cancelStream(
   }
 
   let refundedAmount: number | undefined;
+  let cancellation: { server: rpc.Server; transaction: Transaction } | undefined;
 
   try {
-    const sorobanContext = getSorobanContext();
-    if (sorobanContext && rpcServer && serverKeypair) {
+    if (rpcServer && serverKeypair) {
       const contractId = process.env.CONTRACT_ID;
       if (contractId) {
         const sourceAccount = await rpcServer.getAccount(serverKeypair.publicKey());
@@ -1554,27 +1551,18 @@ export async function cancelStream(
         );
 
         built.sign(serverKeypair);
-        const sendRes = await retryWithBackoff(() => rpcServer!.sendTransaction(built));
-        if (sendRes.status === "PENDING") {
-          let txResult;
-          let attempts = 0;
-          while (attempts < 10) {
-            txResult = await retryWithBackoff(() =>
-              rpcServer!.getTransaction(sendRes.hash),
-            );
-            if (txResult.status !== "NOT_FOUND") break;
-            await new Promise((r) => setTimeout(r, 1000));
-            attempts++;
-          }
-
-          if (txResult?.status === "SUCCESS" && txResult.returnValue) {
-            refundedAmount = Number(scValToNative(txResult.returnValue));
-          }
-        }
+        cancellation = { server: rpcServer, transaction: built };
       }
     }
   } catch (err) {
-    logger.warn({ err, streamId: id }, "failed to get refund amount from chain");
+    logger.warn({ err, streamId: id }, "failed to prepare cancellation on-chain");
+  }
+
+  if (cancellation) {
+    const txResult = await submitTrackedTransaction(cancellation.server, cancellation.transaction);
+    if (txResult.status === "SUCCESS" && txResult.returnValue) {
+      refundedAmount = Number(scValToNative(txResult.returnValue));
+    }
   }
 
   const canceledAt = nowInSeconds();

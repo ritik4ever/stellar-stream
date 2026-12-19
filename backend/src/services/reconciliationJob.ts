@@ -1,5 +1,9 @@
 import { randomUUID } from "crypto";
-import { reconcileMissingStreams, getOnChainStreamCount } from "./streamStore";
+import {
+  reconcileMissingStreams,
+  reconcilePendingStreamTransactions,
+  getOnChainStreamCount,
+} from "./streamStore";
 import { getDb } from "./db";
 import { logger } from "../logger";
 import { runWithCorrelation } from "../correlationContext";
@@ -17,6 +21,14 @@ async function runReconciliationCycle(): Promise<void> {
   reconciliationInFlight = true;
   try {
     await runWithCorrelation(`reconciliation-${randomUUID()}`, async () => {
+      try {
+        await reconcilePendingStreamTransactions();
+      } catch (err) {
+        logger.error(
+          { errorKind: classifyReconciliationErrorKind(err) },
+          "failed to reconcile pending Soroban transactions",
+        );
+      }
       await reconcileMissingStreams();
       await checkStreamCountDiscrepancy();
     });
