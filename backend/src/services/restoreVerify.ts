@@ -16,7 +16,8 @@
  *        - `blocked`         → schema ahead of code; forward-only migrations
  *                              cannot reconcile — do NOT serve,
  *   3. stream/event counts are readable and reported,
- *   4. the indexer cursor exists so the poller resumes, never rewinds.
+ *   4. the indexer cursor is a positive ledger and no INDEXER_START_LEDGER
+ *      override would replace it, so the poller resumes from it.
  *
  * Errors never include file contents, credentials, or user data — only paths,
  * versions, and counts.
@@ -136,11 +137,24 @@ export function verifyRestore(dbPath: string): RestoreVerifyResult {
     } catch {
       cursor = undefined; // table missing — handled below
     }
-    if (!cursor || typeof cursor.last_ledger_sequence !== "number") {
+    // loadCheckpoint ignores nonpositive values, so only a positive one resumes.
+    if (
+      !cursor ||
+      !Number.isSafeInteger(cursor.last_ledger_sequence) ||
+      cursor.last_ledger_sequence <= 0
+    ) {
       return fail(
         checks,
         "indexer_cursor",
-        "indexer cursor row missing or unreadable — the indexer would stall or rewind; set it to the restore point ledger (see Force Indexer Reconcile) before serving"
+        "indexer cursor row missing or invalid — the indexer would stall or rewind; set it to the restore point ledger (see Verify SQLite Restore Before Start in RUNBOOK.md) before serving"
+      );
+    }
+    // initIndexer replaces the checkpoint when this override is positive.
+    if (parseInt(process.env.INDEXER_START_LEDGER ?? "", 10) > 0) {
+      return fail(
+        checks,
+        "indexer_cursor",
+        "INDEXER_START_LEDGER is set and would override the restored cursor — unset it before verifying and starting"
       );
     }
     checks.push({
@@ -159,6 +173,8 @@ export function verifyRestore(dbPath: string): RestoreVerifyResult {
 const isCli =
   process.argv[1] && path.basename(process.argv[1]) === "restoreVerify.ts";
 if (isCli) {
+  // Same backend/.env the server loads, so the same database is checked.
+  require("dotenv").config();
   const argPath = process.argv[2];
   const target =
     argPath ||

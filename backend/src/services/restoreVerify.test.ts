@@ -119,6 +119,26 @@ describe("verifyRestore (issue #1221)", () => {
     expect(failed?.detail).toContain("indexer cursor row missing");
   });
 
+  it.each([0, -1, 1.5])("cursor %s cannot resume indexing: fails", (cursor) => {
+    makeDb([1, 2, 3, 4], { streams: 1, cursor });
+
+    const result = verifyRestore(dbPath);
+    expect(result.ok).toBe(false);
+    const failed = result.checks.find((c) => c.name === "indexer_cursor");
+    expect(failed?.ok).toBe(false);
+  });
+
+  it("INDEXER_START_LEDGER override: fails instead of letting the poller rewind", () => {
+    makeDb([1, 2, 3, 4], { streams: 1, cursor: 5000 });
+    vi.stubEnv("INDEXER_START_LEDGER", "100");
+
+    const result = verifyRestore(dbPath);
+    vi.unstubAllEnvs();
+    expect(result.ok).toBe(false);
+    const failed = result.checks.find((c) => c.name === "indexer_cursor");
+    expect(failed?.detail).toContain("INDEXER_START_LEDGER");
+  });
+
   it("corrupt file: fails integrity check with a non-sensitive error", () => {
     fs.writeFileSync(dbPath, "this is not a sqlite database at all", "utf8");
 

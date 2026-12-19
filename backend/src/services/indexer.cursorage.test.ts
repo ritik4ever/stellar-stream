@@ -182,19 +182,25 @@ describe("indexer cursor-age verification (issue #1228)", () => {
     vi.setSystemTime(new Date("2026-09-28T12:00:00Z"));
     initIndexer("https://rpc.test", nextContractId(), "Test Passphrase");
 
+    // One healthy poll first, so there is a recorded success to age.
+    await indexEvents();
+    const freshTs = lastSet("indexer_last_success_timestamp_seconds");
+    expect(freshTs).toBe(Math.floor(Date.now() / 1000));
+    vi.advanceTimersByTime(10_000);
+
     // RPC answers getLatestLedger (healthy) but event fetches keep failing —
     // the exact "indexer falling behind a healthy RPC" signature.
     mockGetEvents.mockImplementation(async () => {
       throw new Error("event fetch timeout");
     });
 
-    // Poll 1: head at 2000 → lag 2000.
+    // Poll 1: head at 2000, cursor at 1000 → lag 1000.
     mockGetLatestLedger.mockImplementation(async () => ({ sequence: 2000 }));
     await indexEvents();
     const lag1 = getIndexerMonitoringSnapshot().ledgerLag;
     const ts1 = lastSet("indexer_last_success_timestamp_seconds");
 
-    // 10s later, poll 2: head advanced to 2010 → lag 2010 (growing).
+    // 10s later, poll 2: head advanced to 2010 → lag 1010 (growing).
     vi.advanceTimersByTime(10_000);
     mockGetLatestLedger.mockImplementation(async () => ({ sequence: 2010 }));
     await indexEvents();
@@ -202,12 +208,13 @@ describe("indexer cursor-age verification (issue #1228)", () => {
     const ts2 = lastSet("indexer_last_success_timestamp_seconds");
 
     // RPC is healthy, yet the lag grows across polls...
-    expect(lag1).toBe(2000);
-    expect(lag2).toBe(2010);
+    expect(lag1).toBe(1000);
+    expect(lag2).toBe(1010);
     expect(lag2).toBeGreaterThan(lag1);
     // ...the cursor age grows (success timestamp frozen)...
-    expect(ts2).toBe(ts1);
-    expect(Date.now() / 1000 - (ts1 ?? 0)).toBeGreaterThanOrEqual(10);
+    expect(ts1).toBe(freshTs);
+    expect(ts2).toBe(freshTs);
+    expect(Date.now() / 1000 - (freshTs ?? 0)).toBeGreaterThanOrEqual(20);
     // ...and the error counter climbs even though getLatestLedger answers.
     expect(incCount("indexer_errors_total")).toBe(2);
     expect(getIndexerMonitoringSnapshot().consecutiveFailures).toBe(2);

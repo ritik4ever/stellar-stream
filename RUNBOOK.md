@@ -688,9 +688,12 @@ expectation:
    hitting the RPC entirely.
 
 **Cursor-age alerting:** `indexer_last_success_timestamp_seconds` (unix seconds
-of the last successful poll) is published on `/metrics`. Alert when
-`now - indexer_last_success_timestamp_seconds` exceeds a few poll intervals —
-it distinguishes a stalled indexer (timestamp frozen, lag gauges may look
+of the last successful poll) is published on `/metrics`. It reads `0` until the
+first successful poll after startup, so alert only when
+`indexer_last_success_timestamp_seconds > 0` and
+`now - indexer_last_success_timestamp_seconds` exceeds a few poll intervals
+(an indexer that never succeeds shows up in `indexer_errors_total` instead).
+The cursor age distinguishes a stalled indexer (timestamp frozen, lag gauges may look
 normal) from a healthy one (timestamp refreshes every successful poll).
 
 ---
@@ -700,6 +703,9 @@ Run **before** starting the backend on a restored `streams.db` (issue #1221).
 The verifier is read-only — it never migrates or repairs — so a failing check
 means the operator decides deliberately instead of startup silently catching
 the schema up (a partial rollout):
+
+Unset `INDEXER_START_LEDGER` (in the shell and in `backend/.env`) first: a
+positive value replaces the restored cursor at startup.
 
 ```bash
 cd backend
@@ -715,12 +721,20 @@ Checks, in order — the first failure exits non-zero:
 | `sqlite_open` / `integrity_check` | a sound SQLite database (`PRAGMA integrity_check` = ok) |
 | `schema_version` | restored schema matches this build's migrations, using the same `success` / `transient_delay` / `blocked` classification as the live `sqlite_restore_outcome` signal — `transient_delay` (backup older than code) still FAILs here so migration is a deliberate operator step |
 | `row_counts` | `streams=N stream_events=M` readable, to compare against the backup manifest |
-| `indexer_cursor` | the poller will resume from the restore point, never rewind (missing row → FAIL with the fix) |
+| `indexer_cursor` | the cursor is a positive ledger and `INDEXER_START_LEDGER` does not override it, so the poller resumes from the restore point |
 
-All lines `PASS` → start the backend. Any `FAIL` → error messages carry paths,
-versions and counts only (never file contents or credentials); see
-[Force Indexer Reconcile](#force-indexer-reconcile) to set a missing cursor and
-[Reset SQLite Database](#reset-sqlite-database) to start from scratch.
+All lines `PASS` **and** the `streams` / `stream_events` counts match the backup
+manifest → start the backend. A count mismatch → stop and resolve it first. Any
+`FAIL` → error messages carry paths, versions and counts only (never file
+contents or credentials). To set a missing or invalid cursor while the backend
+is stopped, run this from `backend/` and verify again:
+
+```bash
+sqlite3 data/streams.db \
+  "INSERT OR REPLACE INTO indexer_cursor (id, last_ledger_sequence) VALUES (1, <RESTORE_LEDGER>);"
+```
+
+See [Reset SQLite Database](#reset-sqlite-database) to start from scratch.
 
 ---
 
