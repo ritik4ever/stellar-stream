@@ -46,6 +46,7 @@ import { getStreamStats } from "./services/stats";
 import { getStreamMetrics } from "./services/streamMetrics";
 
 import { startReconciliationJob } from "./services/reconciliationJob";
+import { ReconciliationPendingError } from "./services/reconciliationTransactions";
 import { startArchiveJob } from "./services/archiveJob";
 import { startStreamProgressBroadcaster } from "./services/streamProgressBroadcaster";
 import { startWebhookWorker } from "./services/webhookWorker";
@@ -2009,7 +2010,10 @@ app.post(
         canceled.push(streamId);
       } catch (error: any) {
         logger.error({ err: error, streamId }, "failed to cancel stream in bulk operation");
-        failed.push({ id: streamId, error: "Failed to cancel stream" });
+        failed.push({
+          id: streamId,
+          error: error instanceof ReconciliationPendingError ? error.message : "Failed to cancel stream",
+        });
       }
     }
 
