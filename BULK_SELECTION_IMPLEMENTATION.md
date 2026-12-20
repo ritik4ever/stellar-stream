@@ -72,6 +72,15 @@ The listener is scoped to the table wrapper element, not the whole document, so 
 - Progress indicator tests
 - Error handling tests
 
+
+
+### Scenario 4: Keyboard-Driven Selection
+1. User clicks anywhere inside the table to give it focus context
+2. User presses **Ctrl/Cmd + A** — all eligible streams are selected, action bar appears
+3. User presses **Delete** — focus moves to the "Cancel X Streams" button (no action taken yet)
+4. User presses **Enter** — bulk cancellation begins
+5. Alternatively, pressing **Escape** at any point before confirming clears the selection and dismisses the action bar
+
 ### `frontend/src/index.css`
 - Added `.bulk-action-bar` styles
 - Slide-up animation keyframes
