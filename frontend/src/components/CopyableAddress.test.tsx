@@ -100,4 +100,72 @@ describe("CopyableAddress Component", () => {
     });
     consoleErrorSpy.mockRestore();
   });
+
+  // A11Y tests (issue #1549)
+
+  it("copy button has an aria-label that includes the full address so screen readers can identify it", () => {
+    const longAddress = "G" + "A".repeat(54);
+    render(<CopyableAddress address={longAddress} />);
+
+    const copyButton = screen.getByRole("button");
+    expect(copyButton.getAttribute("aria-label")).toContain(longAddress);
+  });
+
+  it("aria-label updates to 'Address copied' after a successful copy", async () => {
+    mockWriteText.mockResolvedValue(undefined);
+    const longAddress = "G" + "A".repeat(54);
+    render(<CopyableAddress address={longAddress} />);
+
+    fireEvent.click(screen.getByRole("button"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button").getAttribute("aria-label")).toBe("Address copied");
+    });
+  });
+
+  it("aria-live status region announces successful copy to screen readers", async () => {
+    mockWriteText.mockResolvedValue(undefined);
+    const longAddress = "G" + "A".repeat(54);
+    render(<CopyableAddress address={longAddress} />);
+
+    fireEvent.click(screen.getByRole("button"));
+
+    await waitFor(() => {
+      const status = screen.getByRole("status");
+      expect(status.textContent).toBe("Address copied to clipboard");
+    });
+  });
+
+  it("shows a visible error indicator (✗) and updates aria-label when clipboard is denied", async () => {
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockWriteText.mockRejectedValue(new Error("NotAllowedError"));
+
+    const longAddress = "G" + "A".repeat(54);
+    render(<CopyableAddress address={longAddress} />);
+
+    fireEvent.click(screen.getByRole("button"));
+
+    await waitFor(() => {
+      const btn = screen.getByRole("button");
+      expect(btn.textContent).toBe("✗");
+      expect(btn.getAttribute("aria-label")).toContain("Copy failed");
+    });
+    consoleErrorSpy.mockRestore();
+  });
+
+  it("aria-live status region announces copy failure to screen readers", async () => {
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockWriteText.mockRejectedValue(new Error("NotAllowedError"));
+
+    const longAddress = "G" + "A".repeat(54);
+    render(<CopyableAddress address={longAddress} />);
+
+    fireEvent.click(screen.getByRole("button"));
+
+    await waitFor(() => {
+      const status = screen.getByRole("status");
+      expect(status.textContent).toContain("Copy failed");
+    });
+    consoleErrorSpy.mockRestore();
+  });
 });
