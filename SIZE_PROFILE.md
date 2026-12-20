@@ -15,7 +15,18 @@ The StellarStream contract uses a multi-level optimization approach:
 
 2. **wasm-opt Post-Build** (`contracts/build.rs`):
    - Runs automatically on release builds
-   - Uses `-O4` optimization level (aggressive size reduction)
+   - Uses `-O4` optim## Components
+
+### 1. Database Schema (`backend/src/services/db.ts`)
+Added `stream_events` table:
+- `id`: Auto-incrementing primary key
+- `stream_id`: Foreign key to streams table
+- `event_type`: Type of event (created, claimed, canceled, start_time_updated)
+- `timestamp`: Unix timestamp when event occurred
+- `actor`: Address of the account that triggered the event
+- `amount`: Amount involved (for created/claimed events)
+- `metadata`: JSON metadata for additional context
+ization level (aggressive size reduction)
    - Typical additional reduction: **10-15%**
 
 ## Size Baselines
