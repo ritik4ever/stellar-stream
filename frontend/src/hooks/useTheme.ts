@@ -50,11 +50,13 @@ function applyTheme(theme: Theme): void {
 export function useTheme(): {
   theme: Theme;
   preference: ThemePreference;
+  storageError: boolean;
   toggleTheme: () => void;
   setPreference: (preference: ThemePreference) => void;
 } {
   const [preference, setPreferenceState] = useState<ThemePreference>(getInitialPreference);
   const [systemTheme, setSystemTheme] = useState<Theme>(getSystemTheme);
+  const [storageError, setStorageError] = useState(false);
 
   // Track the OS preference so "system" stays in sync with live changes.
   useEffect(() => {
@@ -77,8 +79,9 @@ export function useTheme(): {
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, preference);
+      setStorageError(false);
     } catch {
-      // Ignore write failures (quota exceeded, private mode, etc.)
+      setStorageError(true);
     }
   }, [preference]);
 
@@ -90,5 +93,5 @@ export function useTheme(): {
     setPreferenceState(pref);
   }, []);
 
-  return { theme, preference, toggleTheme, setPreference };
+  return { theme, preference, storageError, toggleTheme, setPreference };
 }
