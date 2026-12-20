@@ -7,6 +7,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { recordEventWithDb } from "./eventHistory";
 import { getDb } from "./db";
+import { countedEvents, redactEventRef } from "./counterSource";
 import {
   eventsIndexedTotal,
   ledgersScannedTotal,
@@ -580,15 +581,17 @@ async function indexEventsWithFallback(db: any, currentLedger: number, currentPo
   let dedupedCount = 0;
 
   if (eventCount > 0) {
-  db.transaction(() => {
-    for (const event of events.events || []) {
-      const result = processEvent(db, event);
-      if (result === "inserted") insertedCount++;
-      else if (result === "deduped") dedupedCount++;
-    }
-  })();
+  const batch = indexEventBatch(db, events.events || []);
+  insertedCount = batch.inserted;
+  dedupedCount = batch.deduped;
   if (insertedCount > 0) eventsIndexedTotal.inc(insertedCount);
-  if (dedupedCount > 0) indexerEventsDedupedTotal.inc(dedupedCount);
+  if (dedupedCount > 0) {
+    indexerEventsDedupedTotal.inc(dedupedCount);
+    logger.info(
+      { pollCycleId: currentPollCycleId, replayedEventRefs: batch.replayedRefs, replayedTotal: dedupedCount, isRestartRecovery },
+      "indexer replayed already-committed events",
+    );
+  }
 }
 
   saveCheckpoint(db, currentLedger);
@@ -691,17 +694,12 @@ async function indexEventsWithCursorPagination(db: any, currentLedger: number, c
     let pageInserted = 0;
     let pageDeduped = 0;
 
-    db.transaction(() => {
-  for (const event of events) {
-    const result = processEvent(db, event);
-    if (result === "inserted") pageInserted++;
-    else if (result === "deduped") pageDeduped++;
-
-    if (event.ledger > maxLedgerSeen) {
-      maxLedgerSeen = event.ledger;
+    const batch = indexEventBatch(db, events);
+    pageInserted = batch.inserted;
+    pageDeduped = batch.deduped;
+    if (batch.maxLedger > maxLedgerSeen) {
+      maxLedgerSeen = batch.maxLedger;
     }
-  }
-})();
 
 if (pageInserted > 0) eventsIndexedTotal.inc(pageInserted);
 if (pageDeduped > 0) indexerEventsDedupedTotal.inc(pageDeduped);
@@ -714,6 +712,7 @@ if (pageDeduped > 0) indexerEventsDedupedTotal.inc(pageDeduped);
           pageEventsTotal: events.length,
           pageInserted,
           pageDeduped,
+          replayedEventRefs: batch.replayedRefs,
           isRestartRecovery,
         },
         "indexer page: duplicate events silently skipped by INSERT OR IGNORE",
@@ -762,6 +761,67 @@ if (pageDeduped > 0) indexerEventsDedupedTotal.inc(pageDeduped);
 }
 
 type ProcessResult = "inserted" | "deduped" | "skipped";
+
+/** Most refs logged for one batch, so a large replay cannot flood the log. */
+const MAX_LOGGED_REPLAY_REFS = 10;
+
+/**
+ * Redacted reference for an event (SSB-2026-495). Falls back to ledger and
+ * transaction when the RPC response carries no event id.
+ */
+function eventReference(event: rpc.Api.EventResponse): string {
+  const raw = (event as { id?: string }).id;
+  return redactEventRef(raw && raw.length > 0 ? raw : `${event.ledger}:${(event as { txHash?: string }).txHash ?? ""}`);
+}
+
+interface EventBatchResult {
+  inserted: number;
+  deduped: number;
+  maxLedger: number;
+  /** Redacted references of events skipped because they were already committed. */
+  replayedRefs: string[];
+}
+
+/**
+ * Writes a batch of events in one transaction and records each counted event's
+ * state: `pending` while the transaction is open, `committed` once it succeeds,
+ * and forgotten if it rolls back. Counters are incremented by the caller only
+ * after this returns, so a `committed` event is always one the counters include.
+ */
+function indexEventBatch(db: any, events: rpc.Api.EventResponse[]): EventBatchResult {
+  const pendingRefs: string[] = [];
+  const settled: Array<{ ref: string; result: "inserted" | "deduped"; ledger: number }> = [];
+  let inserted = 0;
+  let deduped = 0;
+  let maxLedger = 0;
+
+  try {
+    db.transaction(() => {
+      for (const event of events) {
+        const result = processEvent(db, event);
+        if (result === "inserted" || result === "deduped") {
+          const ref = eventReference(event);
+          countedEvents.begin(ref, event.ledger);
+          pendingRefs.push(ref);
+          settled.push({ ref, result, ledger: event.ledger });
+          if (result === "inserted") inserted++;
+          else deduped++;
+        }
+        if (event.ledger > maxLedger) maxLedger = event.ledger;
+      }
+    })();
+  } catch (err) {
+    countedEvents.rollback(pendingRefs);
+    throw err;
+  }
+
+  const replayedRefs: string[] = [];
+  for (const { ref, result, ledger } of settled) {
+    countedEvents.settle(ref, result, ledger);
+    if (result === "deduped" && replayedRefs.length < MAX_LOGGED_REPLAY_REFS) replayedRefs.push(ref);
+  }
+  return { inserted, deduped, maxLedger, replayedRefs };
+}
 
 function processEvent(db: any, event: rpc.Api.EventResponse): ProcessResult {
   const topic = event.topic.map((t: any) => scValToNative(t));
