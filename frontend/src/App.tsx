@@ -6,6 +6,7 @@ import { WalletButton } from "./components/WalletButton";
 import { useFreighter } from "./hooks/useFreighter";
 import { useTheme } from "./hooks/useTheme";
 import { DashboardPage } from "./pages/DashboardPage";
+import { SenderDashboard as SenderDashboardPage } from "./pages/SenderDashboard";
 
 const SenderDashboard = lazy(() =>
   import("./components/SenderDashboard").then((m) => ({ default: m.SenderDashboard })),
@@ -22,7 +23,13 @@ function AppContent() {
 
   useEffect(() => {
     const path = location.pathname;
-    if (path !== "/" && path !== "/sender" && path !== "/recipient" && path !== "/incoming") {
+    if (
+      path !== "/" &&
+      path !== "/sender" &&
+      path !== "/recipient" &&
+      path !== "/incoming" &&
+      path !== "/my-streams"
+    ) {
       navigate("/");
     }
   }, [location.pathname, navigate]);
@@ -91,6 +98,7 @@ function AppContent() {
             element={<RecipientDashboard recipientAddress={wallet.address} />}
           />
           <Route path="/recipient" element={<Navigate to="/incoming" replace />} />
+          <Route path="/my-streams" element={<SenderDashboardPage wallet={wallet} />} />
         </Routes>
       </Suspense>
     </div>
