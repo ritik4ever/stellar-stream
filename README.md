@@ -431,9 +431,9 @@ Copy `backend/.env.example` to `backend/.env` and `frontend/.env.example` to `fr
 | Variable | Required / Default | Format / Validation Rules | Example | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `PORT` | Optional (Default: `3001`) | Integer between `1` and `65535` | `3001` | Express REST API server port |
-| `CONTRACT_ID` | Required (unless `SOROBAN_DISABLED=true`) | Exactly 56 characters starting with `C` (`stellarAccountIdSchema`) | `CA3D5KRYM6CB7OVEQ6DUROQUCHESB5W77CCDG001...` | Soroban smart contract address on Stellar network |
-| `SERVER_PRIVATE_KEY` | Required (unless `SOROBAN_DISABLED=true`) | Secret key, exactly 56 characters starting with `S` (`stellarSecretKeySchema`) | `SD3F2K5L...` | Stellar account private key used to sign contract transactions |
-| `RPC_URL` | Optional (Default: `https://soroban-testnet.stellar.org:443`) | Valid HTTP/HTTPS URL schema (`z.string().url()`) | `https://soroban-testnet.stellar.org:443` | Stellar/Soroban RPC node endpoint URL |
+| `CONTRACT_ID` | Required (unless `SOROBAN_DISABLED=true`) | Exactly 56 Stellar base32 characters (`A-Z`, `2-7`) starting with `C` (`stellarAccountIdSchema`) | `CA3D5KRYM6CB7OVEQ6DUROQUCHESB5W77CCDG001...` | Soroban smart contract address on Stellar network |
+| `SERVER_PRIVATE_KEY` | Required (unless `SOROBAN_DISABLED=true`) | Secret key, exactly 56 Stellar base32 characters (`A-Z`, `2-7`) starting with `S` (`stellarSecretKeySchema`) | `SD3F2K5L...` | Stellar account private key used to sign contract transactions |
+| `RPC_URL` | Optional (Default: `https://soroban-testnet.stellar.org:443`) | Valid `http://` or `https://` URL (`urlSchema`) | `https://soroban-testnet.stellar.org:443` | Stellar/Soroban RPC node endpoint URL |
 | `NETWORK_PASSPHRASE` | Optional (Default: `Test SDF Network ; September 2015`) | Non-empty string passphrase matching Stellar network | `Test SDF Network ; September 2015` | Network identifier passphrase |
 | `ALLOWED_ASSETS` | Optional (Default: `USDC,XLM`) | Comma-separated list of 1–12 alphanumeric asset codes | `USDC,XLM,EURC` | Supported token assets for payment streams |
 | `DB_PATH` | Optional (Default: `backend/data/streams.db`) | Valid filesystem file path string | `backend/data/streams.db` | SQLite database file location |
@@ -466,8 +466,9 @@ Copy `backend/.env.example` to `backend/.env` and `frontend/.env.example` to `fr
 ### Variable Interactions & Precedence
 
 1. **`SOROBAN_DISABLED` vs. `CONTRACT_ID` & `SERVER_PRIVATE_KEY`**:
-   - When `SOROBAN_DISABLED=true`, the backend operates in **local mock mode**. `CONTRACT_ID` and `SERVER_PRIVATE_KEY` are not required, and on-chain Soroban event indexing is disabled.
-   - When `SOROBAN_DISABLED` is not set or set to `false` (default), **both `CONTRACT_ID` and `SERVER_PRIVATE_KEY` MUST be provided** and pass format validation (`C...` contract ID and `S...` secret key). If either is missing or invalid, process startup fails immediately.
+   - When `SOROBAN_DISABLED=true`, the backend operates in **local mock mode**. `CONTRACT_ID` and `SERVER_PRIVATE_KEY` are not required, and on-chain Soroban event indexing is disabled. If either credential is still present in the environment, startup logs a warning without printing secret values and strips both `contractId` and `serverPrivateKey` (`null`) from the validated runtime config.
+   - When `SOROBAN_DISABLED` is not set or set to `false` (default), **both `CONTRACT_ID` and `SERVER_PRIVATE_KEY` MUST be provided** and pass Stellar base32 format validation (`C...` contract ID and `S...` secret key). If `STELLAR_CONTRACT_ID` is also set, it must match `CONTRACT_ID`. Explicitly configured `RPC_URL` / `SOROBAN_RPC_URL` values must use `http://` or `https://` (even when `SOROBAN_DISABLED=true`).
+   - **Failure, Retry & Rollback Semantics**: `validateEnv()` runs before database, Soroban client, or indexer initialization and commits normalized `process.env` aliases only after all checks pass. A failed startup leaves `process.env`, stored state, and on-chain state untouched—fix the malformed RPC URL or secret and retry, or roll back to `SOROBAN_DISABLED=true` in local testnet development without duplicating effects or events.
    - ⚠️ `SOROBAN_DISABLED=true` is strictly for local development without a running Stellar network node. Never enable `SOROBAN_DISABLED` in staging or production environments.
 
 2. **Backwards-Compatibility Aliases**:

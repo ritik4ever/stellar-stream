@@ -14,7 +14,6 @@ vi.mock('../logger', () => ({
     debug: vi.fn(),
   },
   redactObject: (v: unknown) => v,
-  redactObject: (v: unknown) => v,
   STELLAR_SECRET_REGEX: /^S[0-9A-Z]{55}$/,
 }));
 
@@ -1061,6 +1060,250 @@ describe('validateEnv', () => {
       expect(loggerErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Soroban configuration incomplete'),
       );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // SSB-2026-172: SOROBAN_DISABLED & credential combinations, malformed RPC URL
+  // or secret format, and explicit retry/rollback path
+  // ---------------------------------------------------------------------------
+  describe('SOROBAN_DISABLED combinations, malformed RPC/secret format, and retry/rollback (SSB-2026-172)', () => {
+    const validContractId = 'C' + 'A'.repeat(55);
+    const validOtherContractId = 'C' + 'B'.repeat(55);
+    const validSecret = 'S' + 'A'.repeat(55);
+
+    it('warns and strips both contractId and serverPrivateKey when SOROBAN_DISABLED=true with credentials configured', () => {
+      const configuredSecret = 'S' + 'C'.repeat(55);
+      process.env = {
+        SOROBAN_DISABLED: 'true',
+        CONTRACT_ID: validContractId,
+        SERVER_PRIVATE_KEY: configuredSecret,
+      };
+
+      const config = validateEnv();
+
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(config.sorobanEnabled).toBe(false);
+      expect(config.contractId).toBeNull();
+      expect(config.serverPrivateKey).toBeNull();
+      expect(process.env.STELLAR_CONTRACT_ID).toBeUndefined();
+      expect(loggerWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('SOROBAN_DISABLED=true is set and SERVER_PRIVATE_KEY is configured'),
+      );
+      expect(loggerWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('SOROBAN_DISABLED=true is set and CONTRACT_ID is configured'),
+      );
+      assertNoLoggerOutputContains(configuredSecret);
+    });
+
+    it('requires both CONTRACT_ID and SERVER_PRIVATE_KEY when SOROBAN_DISABLED=false', () => {
+      process.env = {
+        SOROBAN_DISABLED: 'false',
+        CONTRACT_ID: validContractId,
+      };
+
+      expect(() => validateEnv()).toThrow('Environment validation failed');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: 'blocked',
+          outcomeCode: 2,
+          detail: expect.stringContaining('SERVER_PRIVATE_KEY'),
+        }),
+        'deployment configuration outcome',
+      );
+    });
+
+    it('rejects conflicting CONTRACT_ID and STELLAR_CONTRACT_ID when Soroban is enabled', () => {
+      process.env = {
+        CONTRACT_ID: validContractId,
+        STELLAR_CONTRACT_ID: validOtherContractId,
+        SERVER_PRIVATE_KEY: validSecret,
+      };
+
+      expect(() => validateEnv()).toThrow('Environment validation failed');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('CONTRACT_ID and STELLAR_CONTRACT_ID conflict'),
+      );
+    });
+
+    it('throws and exits when STELLAR_CONTRACT_ID format is invalid', () => {
+      process.env = {
+        CONTRACT_ID: validContractId,
+        STELLAR_CONTRACT_ID: 'C' + '0'.repeat(55),
+        SERVER_PRIVATE_KEY: validSecret,
+      };
+
+      expect(() => validateEnv()).toThrow('Environment validation failed');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('STELLAR_CONTRACT_ID validation failed'),
+      );
+    });
+
+    it('rejects non-http(s) RPC_URL schemes (e.g. ftp:, javascript:) when Soroban is enabled', () => {
+      process.env = {
+        CONTRACT_ID: validContractId,
+        SERVER_PRIVATE_KEY: validSecret,
+        RPC_URL: 'ftp://soroban-testnet.stellar.org:443',
+      };
+
+      expect(() => validateEnv()).toThrow('Environment validation failed');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rpcUrl: 'ftp://soroban-testnet.stellar.org:443/',
+        }),
+        'RPC_URL validation failed',
+      );
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          issue: expect.stringContaining('http:// or https://'),
+        }),
+        'RPC_URL validation issue',
+      );
+    });
+
+    it('rejects explicitly configured malformed RPC_URL even when SOROBAN_DISABLED=true', () => {
+      process.env = {
+        SOROBAN_DISABLED: 'true',
+        RPC_URL: 'not-a-valid-rpc-url',
+      };
+
+      expect(() => validateEnv()).toThrow('Environment validation failed');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ rpcUrl: 'not-a-valid-rpc-url' }),
+        'RPC_URL validation failed',
+      );
+    });
+
+    it('redacts embedded userinfo credentials in malformed RPC_URL logs', () => {
+      const badRpcWithCreds = 'https://rpcuser:p4ssw0rd123@bad host/soroban/rpc';
+      process.env = {
+        CONTRACT_ID: validContractId,
+        SERVER_PRIVATE_KEY: validSecret,
+        RPC_URL: badRpcWithCreds,
+      };
+
+      expect(() => validateEnv()).toThrow('Environment validation failed');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ rpcUrl: '[REDACTED_INVALID_URL]' }),
+        'RPC_URL validation failed',
+      );
+      assertNoLoggerOutputContains('p4ssw0rd123');
+      assertNoLoggerOutputContains('rpcuser');
+    });
+
+    it('rejects malformed SERVER_PRIVATE_KEY containing non-base32 characters without logging it', () => {
+      const badSecret = 'S' + '0'.repeat(55); // '0' is not valid Stellar base32 (A-Z, 2-7)
+      process.env = {
+        CONTRACT_ID: validContractId,
+        SERVER_PRIVATE_KEY: badSecret,
+      };
+
+      expect(() => validateEnv()).toThrow('Environment validation failed');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        'SERVER_PRIVATE_KEY validation failed',
+      );
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          issue: expect.stringContaining('Stellar base32'),
+        }),
+        'SERVER_PRIVATE_KEY validation issue',
+      );
+      assertNoLoggerOutputContains(badSecret);
+    });
+
+    it('rejects malformed CONTRACT_ID containing non-base32 characters', () => {
+      process.env = {
+        CONTRACT_ID: 'C' + 'a'.repeat(55), // lowercase is invalid Stellar base32
+        SERVER_PRIVATE_KEY: validSecret,
+      };
+
+      expect(() => validateEnv()).toThrow('Environment validation failed');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(loggerErrorSpy).toHaveBeenCalledWith('CONTRACT_ID validation failed');
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          issue: expect.stringContaining('Stellar base32'),
+        }),
+        'CONTRACT_ID validation issue',
+      );
+    });
+
+    it('does not mutate process.env on malformed RPC_URL failure so fixing RPC_URL and retrying succeeds', () => {
+      process.env = {
+        CONTRACT_ID: validContractId,
+        SERVER_PRIVATE_KEY: validSecret,
+        RPC_URL: 'ftp://malformed-rpc.example:443',
+      };
+
+      expect(() => validateEnv()).toThrow('Environment validation failed');
+      // Rollback invariant: failed validation leaves process.env completely untouched
+      expect(process.env.SOROBAN_RPC_URL).toBeUndefined();
+      expect(process.env.STELLAR_CONTRACT_ID).toBeUndefined();
+      expect(process.env.NETWORK_PASSPHRASE).toBeUndefined();
+      expect(process.env.STELLAR_NETWORK).toBeUndefined();
+
+      exitSpy.mockClear();
+      loggerErrorSpy.mockClear();
+
+      // Explicit retry path: fix RPC_URL and re-validate
+      process.env.RPC_URL = 'https://soroban-testnet.stellar.org:443';
+      const config = validateEnv();
+
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(config.sorobanEnabled).toBe(true);
+      expect(config.rpcUrl).toBe('https://soroban-testnet.stellar.org:443');
+      expect(process.env.SOROBAN_RPC_URL).toBe(
+        'https://soroban-testnet.stellar.org:443',
+      );
+      expect(process.env.STELLAR_CONTRACT_ID).toBe(validContractId);
+    });
+
+    it('does not mutate process.env on malformed secret failure and supports clean retry or local rollback', () => {
+      const badSecret = 'S' + '!'.repeat(55);
+      process.env = {
+        CONTRACT_ID: validContractId,
+        SERVER_PRIVATE_KEY: badSecret,
+      };
+
+      expect(() => validateEnv()).toThrow('Environment validation failed');
+      expect(process.env.STELLAR_CONTRACT_ID).toBeUndefined();
+      expect(process.env.SOROBAN_RPC_URL).toBeUndefined();
+      assertNoLoggerOutputContains(badSecret);
+
+      exitSpy.mockClear();
+      loggerErrorSpy.mockClear();
+      loggerWarnSpy.mockClear();
+
+      // Explicit local rollback path: switch to SOROBAN_DISABLED=true without stale contract state
+      process.env.SOROBAN_DISABLED = 'true';
+      const rolledBack = validateEnv();
+
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(rolledBack.sorobanEnabled).toBe(false);
+      expect(rolledBack.contractId).toBeNull();
+      expect(rolledBack.serverPrivateKey).toBeNull();
+      expect(process.env.STELLAR_CONTRACT_ID).toBeUndefined();
+      assertNoLoggerOutputContains(badSecret);
+    });
+
+    it('is idempotent when re-invoked after a successful validation', () => {
+      process.env = {
+        CONTRACT_ID: validContractId,
+        SERVER_PRIVATE_KEY: validSecret,
+      };
+
+      const first = validateEnv();
+      const second = validateEnv();
+
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(second).toEqual(first);
     });
   });
 });
