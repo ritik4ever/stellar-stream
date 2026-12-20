@@ -22,6 +22,15 @@ For initial production setup, refer to the **[Deployment Guide](DEPLOYMENT.md)**
 
 ### Reset SQLite Database
 
+### Stream Lifecycle
+- **Create stream** — POST `/api/streams` with sender, recipient, asset, amount, duration, and optional start time
+- **List streams** — GET `/api/streams` with filtering (status, sender, recipient, asset, search query), pagination (page/limit), and sort by newest first
+- **Get stream** — GET `/api/streams/:id` with real-time computed progress
+- **Cancel stream** — POST `/api/streams/:id/cancel` (gated to non-completed streams)
+- **Edit start time** — PATCH `/api/streams/:id/start-time` (gated to `scheduled` streams only)
+- **Bulk cancel** — cancel multiple streams in a single operation
+- **Stream snapshot** — GET `/api/streams/:id/snapshot` returns combined stream + event history
+
 **Prerequisites:**
 
 - Access to the server's filesystem.
