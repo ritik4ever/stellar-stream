@@ -276,6 +276,152 @@ describe("WebhookWorker", () => {
     expect(dead.url).toBe("https://example.com/webhook");
   });
 
+  describe("429 with Retry-After (SSB-2026-486)", () => {
+    const insertDelivery = (attempt = 0, maxAttempts = 5) => {
+      const db = getDb();
+      const now = Math.floor(Date.now() / 1000);
+      db.prepare(`
+        INSERT INTO webhook_deliveries (stream_id, event, payload, attempt, max_attempts, status, next_retry_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run("s1", "event.created", "{}", attempt, maxAttempts, "pending", now - 10, now - 10);
+      return db;
+    };
+    const rateLimited = (retryAfter?: string, status = 429) => ({
+      status,
+      headers: retryAfter === undefined ? {} : { "retry-after": retryAfter },
+    });
+
+    it("waits for Retry-After when it is longer than the own backoff, keeping the same delivery ID", async () => {
+      const db = insertDelivery();
+      const before = db.prepare("SELECT id FROM webhook_deliveries").get() as any;
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      (axios.post as any).mockResolvedValueOnce(rateLimited("120"));
+
+      await processWebhookQueue();
+
+      const row = db.prepare("SELECT * FROM webhook_deliveries").all() as any[];
+      expect(row).toHaveLength(1);
+      expect(row[0].id).toBe(before.id);
+      expect(row[0].attempt).toBe(1);
+      expect(row[0].status).toBe("pending");
+      expect(row[0].error_message).toBe("HTTP 429");
+      expect(row[0].next_retry_at).toBeGreaterThanOrEqual(nowSeconds + 120);
+      expect(row[0].next_retry_at).toBeLessThanOrEqual(nowSeconds + 122);
+    });
+
+    it("keeps the own backoff when Retry-After is shorter", async () => {
+      const db = insertDelivery();
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      (axios.post as any).mockResolvedValueOnce(rateLimited("1"));
+      await processWebhookQueue();
+      const row = db.prepare("SELECT * FROM webhook_deliveries").get() as any;
+      expect(row.next_retry_at).toBeGreaterThanOrEqual(nowSeconds + 5);
+      expect(row.next_retry_at).toBeLessThanOrEqual(nowSeconds + 7);
+    });
+
+    it("falls back to the own backoff for a 429 with no Retry-After", async () => {
+      const db = insertDelivery(1);
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      (axios.post as any).mockResolvedValueOnce(rateLimited());
+      await processWebhookQueue();
+      const row = db.prepare("SELECT * FROM webhook_deliveries").get() as any;
+      expect(row.attempt).toBe(2);
+      expect(row.next_retry_at).toBeGreaterThanOrEqual(nowSeconds + 15);
+      expect(row.next_retry_at).toBeLessThanOrEqual(nowSeconds + 17);
+    });
+
+    it("caps an enormous Retry-After at one hour", async () => {
+      const db = insertDelivery();
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      (axios.post as any).mockResolvedValueOnce(rateLimited("99999999"));
+      await processWebhookQueue();
+      const row = db.prepare("SELECT * FROM webhook_deliveries").get() as any;
+      expect(row.next_retry_at).toBeLessThanOrEqual(nowSeconds + 3602);
+      expect(row.next_retry_at).toBeGreaterThanOrEqual(nowSeconds + 3600);
+    });
+
+    it("does not pick up a rate-limited delivery again before its Retry-After has elapsed", async () => {
+      const db = insertDelivery();
+      (axios.post as any).mockResolvedValueOnce(rateLimited("600"));
+      await processWebhookQueue();
+      (axios.post as any).mockClear();
+      await processWebhookQueue();
+      expect(axios.post).not.toHaveBeenCalled();
+      expect((db.prepare("SELECT attempt FROM webhook_deliveries").get() as any).attempt).toBe(1);
+    });
+
+    it("sends the same Idempotency-Key on the retry after a 429, then succeeds without duplicating", async () => {
+      const db = insertDelivery();
+      (axios.post as any).mockResolvedValueOnce(rateLimited("60"));
+      await processWebhookQueue();
+      const id = (db.prepare("SELECT id FROM webhook_deliveries").get() as any).id;
+      db.prepare("UPDATE webhook_deliveries SET next_retry_at = ? WHERE id = ?").run(Math.floor(Date.now() / 1000) - 1, id);
+      (axios.post as any).mockResolvedValueOnce({ status: 200, headers: {} });
+      await processWebhookQueue();
+
+      const keys = (axios.post as any).mock.calls.map((c: any[]) => c[2].headers["Idempotency-Key"]);
+      expect(keys).toEqual([`stellar-stream-${id}`, `stellar-stream-${id}`]);
+      expect((db.prepare("SELECT status FROM webhook_deliveries WHERE id = ?").get(id) as any).status).toBe("success");
+      expect(countDeadLetters()).toBe(0);
+    });
+
+    it("honours Retry-After on a 503 as well", async () => {
+      const db = insertDelivery();
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      (axios.post as any).mockResolvedValueOnce(rateLimited("200", 503));
+      await processWebhookQueue();
+      const row = db.prepare("SELECT * FROM webhook_deliveries").get() as any;
+      expect(row.next_retry_at).toBeGreaterThanOrEqual(nowSeconds + 200);
+    });
+
+    it("ignores Retry-After on a 500", async () => {
+      const db = insertDelivery();
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      (axios.post as any).mockResolvedValueOnce(rateLimited("900", 500));
+      await processWebhookQueue();
+      const row = db.prepare("SELECT * FROM webhook_deliveries").get() as any;
+      expect(row.next_retry_at).toBeLessThanOrEqual(nowSeconds + 7);
+    });
+
+    it("counts a rate-limited attempt, so a receiver that limits forever is dead-lettered", async () => {
+      const db = insertDelivery(2, 3);
+      (axios.post as any).mockResolvedValueOnce(rateLimited("30"));
+      await processWebhookQueue();
+      expect(db.prepare("SELECT * FROM webhook_deliveries").all()).toHaveLength(0);
+      expect(countDeadLetters()).toBe(1);
+    });
+
+    it("reports a 429 as a transient delay, and exposes delivery ID, next attempt and the dedup key", async () => {
+      insertDelivery();
+      const warn = vi.spyOn(logger, "warn");
+      const info = vi.spyOn(logger, "info");
+      (axios.post as any).mockResolvedValueOnce(rateLimited("120"));
+      await processWebhookQueue();
+
+      const failure = warn.mock.calls.map((c) => c[0] as any).find((o) => o?.statusCode === 429);
+      expect(failure).toMatchObject({ outcome: "transient_delay", outcomeCode: 1 });
+
+      const scheduled = info.mock.calls.map((c) => c[0] as any).find((o) => o?.delaySource);
+      expect(scheduled).toMatchObject({
+        idempotencyKey: expect.stringMatching(/^stellar-stream-\d+$/),
+        delaySource: "retry_after",
+        retryAfterSeconds: 120,
+        retryAfterClamped: false,
+      });
+      expect(scheduled.deliveryId).toBeDefined();
+      expect(typeof scheduled.nextRetryAt).toBe("string");
+    });
+
+    it("still treats a non-retryable 4xx as blocked", async () => {
+      insertDelivery();
+      const warn = vi.spyOn(logger, "warn");
+      (axios.post as any).mockResolvedValueOnce({ status: 400, headers: {} });
+      await processWebhookQueue();
+      const failure = warn.mock.calls.map((c) => c[0] as any).find((o) => o?.statusCode === 400);
+      expect(failure).toMatchObject({ outcome: "blocked", outcomeCode: 2 });
+    });
+  });
+
   describe("Edge cases: duplicate delivery after timeout and temporary 5xx (SSB-2026-155)", () => {
     it("reproduces duplicate delivery attempt after timeout: asserts status, response, stored attempt count, next retry time, and absence of duplicate side effects", async () => {
       const db = getDb();
