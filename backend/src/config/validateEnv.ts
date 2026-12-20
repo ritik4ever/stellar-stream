@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { logger } from '../logger';
-import { redactSecrets } from './redactSecrets';
 import { validateRotationConfig } from "./validateRotation";
 /**
  * Validates Soroban-related environment variables at startup.
@@ -9,20 +8,44 @@ import { validateRotationConfig } from "./validateRotation";
  * Allows local non-chain development to run intentionally.
  */
 
-// Stellar account ID format: 56 chars, starts with G (public) or C (contract)
+// Stellar contract ID format: 56 chars, starts with C, RFC 4648 base32 (A-Z, 2-7)
 const stellarAccountIdSchema = z
   .string()
   .length(56, 'must be exactly 56 characters')
-  .regex(/^C/, 'must start with C (contract)');
+  .regex(/^C/, 'must start with C (contract)')
+  .regex(
+    /^C[A-Z2-7]{55}$/,
+    'must contain only valid Stellar base32 characters (A-Z, 2-7)',
+  );
 
-// Stellar secret key format: 56 chars, starts with S
+// Stellar secret key format: 56 chars, starts with S, RFC 4648 base32 (A-Z, 2-7)
 const stellarSecretKeySchema = z
   .string()
   .length(56, 'must be exactly 56 characters')
-  .regex(/^S/, 'must start with S');
+  .regex(/^S/, 'must start with S')
+  .regex(
+    /^S[A-Z2-7]{55}$/,
+    'must contain only valid Stellar base32 characters (A-Z, 2-7)',
+  );
 
-// URL validation
-const urlSchema = z.string().url('must be a valid URL');
+// HTTP(S) URL validation (rejects non-http(s) schemes such as ftp:, file:, javascript:)
+const urlSchema = z
+  .string()
+  .url('must be a valid URL')
+  .refine(
+    (value: string) => {
+      try {
+        const parsed = new URL(value);
+        return (
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+          parsed.hostname.length > 0
+        );
+      } catch {
+        return false;
+      }
+    },
+    { message: 'must use http:// or https:// protocol' },
+  );
 
 // ---------------------------------------------------------------------------
 // Stellar network selection (issue #1205)
@@ -329,6 +352,7 @@ export interface ValidatedConfig {
 }
 
 const SENSITIVE_CONFIG_KEY_REGEX = /(secret|token|password|signature|key)/i;
+const EMBEDDED_URL_CREDENTIALS_REGEX = /:\/\/[^/\s]*@/;
 
 export function redactUrlForConfigLog(value: string): string {
   try {
@@ -342,7 +366,8 @@ export function redactUrlForConfigLog(value: string): string {
     }
     return url.toString();
   } catch {
-    return SENSITIVE_CONFIG_KEY_REGEX.test(value)
+    return SENSITIVE_CONFIG_KEY_REGEX.test(value) ||
+      EMBEDDED_URL_CREDENTIALS_REGEX.test(value)
       ? '[REDACTED_INVALID_URL]'
       : value;
   }
@@ -355,29 +380,23 @@ export function validateEnv(): ValidatedConfig {
   const network = resolveStellarNetwork();
   validateNetworkConsistency(network.name);
 
-  // Keep legacy consumers that read process.env directly on the same profile
-  // as the validated config. In particular, the previous static defaults sent
-  // mainnet deployments to testnet when RPC_URL was omitted.
+  // Derive normalized values locally so process.env is not mutated until all
+  // validation checks pass. On failure, process.env remains unchanged, making
+  // fix-and-retry or local rollback to SOROBAN_DISABLED=true explicit and safe.
   const configuredRpcUrl = process.env.SOROBAN_RPC_URL || process.env.RPC_URL;
-  process.env.RPC_URL =
+  const effectiveRpcUrl =
     configuredRpcUrl || NETWORK_PROFILES[network.name].rpcUrl;
-  process.env.SOROBAN_RPC_URL = process.env.RPC_URL;
-  process.env.NETWORK_PASSPHRASE ||=
+  const effectiveNetworkPassphrase =
+    process.env.NETWORK_PASSPHRASE ||
     NETWORK_PROFILES[network.name].networkPassphrase;
 
-  // Support backwards compatibility: map old variables to new ones if new ones are not set
-  if (!process.env.STELLAR_CONTRACT_ID && process.env.CONTRACT_ID) {
-    process.env.STELLAR_CONTRACT_ID = process.env.CONTRACT_ID;
-  }
-  if (!process.env.SOROBAN_RPC_URL && process.env.RPC_URL) {
-    process.env.SOROBAN_RPC_URL = process.env.RPC_URL;
-  }
-  if (!process.env.STELLAR_NETWORK && process.env.NETWORK_PASSPHRASE) {
-    process.env.STELLAR_NETWORK = process.env.NETWORK_PASSPHRASE;
-  }
-
-  // Parse environment variables
-  const parsed = envSchema.safeParse(process.env);
+  // Parse environment variables against a non-mutating snapshot
+  const parsed = envSchema.safeParse({
+    ...process.env,
+    RPC_URL: effectiveRpcUrl,
+    SOROBAN_RPC_URL: effectiveRpcUrl,
+    NETWORK_PASSPHRASE: effectiveNetworkPassphrase,
+  });
 
   if (!parsed.success) {
     logger.error(
@@ -406,6 +425,23 @@ export function validateEnv(): ValidatedConfig {
     );
     process.exit(1);
     throw new Error('Environment validation failed');
+  }
+
+  // Validate explicitly configured RPC_URL / SOROBAN_RPC_URL regardless of
+  // SOROBAN_DISABLED so malformed URLs fail fast instead of surfacing later.
+  if (configuredRpcUrl) {
+    const rpcValidation = urlSchema.safeParse(effectiveRpcUrl);
+    if (!rpcValidation.success) {
+      logger.error(
+        { rpcUrl: redactUrlForConfigLog(effectiveRpcUrl) },
+        'RPC_URL validation failed',
+      );
+      rpcValidation.error.issues.forEach((issue: z.ZodIssue) => {
+        logger.error({ issue: issue.message }, 'RPC_URL validation issue');
+      });
+      process.exit(1);
+      throw new Error('Environment validation failed');
+    }
   }
 
   if (!sorobanDisabled) {
@@ -467,11 +503,11 @@ export function validateEnv(): ValidatedConfig {
       throw new Error('Environment validation failed');
     }
 
-    // Validate RPC_URL format
-    const rpcValidation = urlSchema.safeParse(env.RPC_URL);
+    // Validate effective RPC_URL format
+    const rpcValidation = urlSchema.safeParse(effectiveRpcUrl);
     if (!rpcValidation.success) {
       logger.error(
-        { rpcUrl: redactUrlForConfigLog(env.RPC_URL) },
+        { rpcUrl: redactUrlForConfigLog(effectiveRpcUrl) },
         'RPC_URL validation failed',
       );
       rpcValidation.error.issues.forEach((issue: z.ZodIssue) => {
@@ -481,20 +517,28 @@ export function validateEnv(): ValidatedConfig {
       throw new Error('Environment validation failed');
     }
 
-    // Now validate their formats if present
+    // Validate STELLAR_CONTRACT_ID if explicitly provided and ensure it does not conflict with CONTRACT_ID
     if (process.env.STELLAR_CONTRACT_ID) {
-      const contractIdValidation = stellarAccountIdSchema.safeParse(
+      const stellarContractIdValidation = stellarAccountIdSchema.safeParse(
         process.env.STELLAR_CONTRACT_ID,
       );
-      if (!contractIdValidation.success) {
+      if (!stellarContractIdValidation.success) {
         logger.error('❌ STELLAR_CONTRACT_ID validation failed:');
-        contractIdValidation.error.issues.forEach((issue: z.ZodIssue) => {
+        stellarContractIdValidation.error.issues.forEach((issue: z.ZodIssue) => {
           logger.error(
             { issue: issue.message },
             'STELLAR_CONTRACT_ID validation issue',
           );
         });
         process.exit(1);
+        throw new Error('Environment validation failed');
+      }
+      if (process.env.STELLAR_CONTRACT_ID !== env.CONTRACT_ID) {
+        logger.error(
+          'CONTRACT_ID and STELLAR_CONTRACT_ID conflict; set only CONTRACT_ID or ensure both match.',
+        );
+        process.exit(1);
+        throw new Error('Environment validation failed');
       }
     }
 
@@ -512,6 +556,11 @@ export function validateEnv(): ValidatedConfig {
     if (env.SERVER_PRIVATE_KEY) {
       logger.warn(
         '⚠️  SOROBAN_DISABLED=true is set and SERVER_PRIVATE_KEY is configured. The private key will not be used or logged in disabled mode.',
+      );
+    }
+    if (env.CONTRACT_ID || process.env.STELLAR_CONTRACT_ID) {
+      logger.warn(
+        '⚠️  SOROBAN_DISABLED=true is set and CONTRACT_ID is configured. Contract credentials will not be used in disabled mode.',
       );
     }
     logger.info(
@@ -610,6 +659,19 @@ export function validateEnv(): ValidatedConfig {
     );
   }
 
+  // Commit normalized legacy env aliases only after all validation checks pass.
+  // Keeping process.env untouched on failure ensures retry/rollback paths are
+  // side-effect-free and cannot leak stale malformed URLs or contract IDs.
+  process.env.RPC_URL = effectiveRpcUrl;
+  process.env.SOROBAN_RPC_URL = effectiveRpcUrl;
+  process.env.NETWORK_PASSPHRASE = effectiveNetworkPassphrase;
+  if (!sorobanDisabled && env.CONTRACT_ID && !process.env.STELLAR_CONTRACT_ID) {
+    process.env.STELLAR_CONTRACT_ID = env.CONTRACT_ID;
+  }
+  if (!process.env.STELLAR_NETWORK && effectiveNetworkPassphrase) {
+    process.env.STELLAR_NETWORK = effectiveNetworkPassphrase;
+  }
+
   logger.info(
     {
       port: env.PORT,
@@ -638,18 +700,14 @@ export function validateEnv(): ValidatedConfig {
     port: env.PORT || 3001,
     stellarNetwork: network.name,
     sorobanEnabled: !sorobanDisabled,
-    contractId: process.env.STELLAR_CONTRACT_ID || null,
+    contractId: sorobanDisabled
+      ? null
+      : process.env.STELLAR_CONTRACT_ID || null,
     serverPrivateKey: sorobanDisabled
       ? null
       : process.env.SERVER_PRIVATE_KEY || null,
-    rpcUrl:
-      process.env.SOROBAN_RPC_URL ||
-      env.RPC_URL ||
-      NETWORK_PROFILES[network.name].rpcUrl,
-    networkPassphrase:
-      process.env.NETWORK_PASSPHRASE ||
-      env.NETWORK_PASSPHRASE ||
-      NETWORK_PROFILES[network.name].networkPassphrase,
+    rpcUrl: effectiveRpcUrl,
+    networkPassphrase: effectiveNetworkPassphrase,
     allowedAssets,
     dbPath: env.DB_PATH || 'backend/data/streams.db',
     webhookDestinationUrl: env.WEBHOOK_DESTINATION_URL || null,
