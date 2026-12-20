@@ -17,7 +17,7 @@ const RecipientDashboard = lazy(() =>
 
 function AppContent() {
   const wallet = useFreighter();
-  const { theme, toggleTheme } = useTheme();
+  const { theme, toggleTheme, storageError } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -49,7 +49,7 @@ function AppContent() {
             <h1>StellarStream</h1>
           </div>
 
-          <DarkModeToggle theme={theme} onToggle={toggleTheme} />
+          <DarkModeToggle theme={theme} onToggle={toggleTheme} storageError={storageError} />
 
           <WalletButton wallet={wallet} />
         </div>
