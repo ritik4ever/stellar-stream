@@ -662,6 +662,17 @@
                     },
                     {
                       "key": {
+                        "symbol": "vested_before_topup"
+                      },
+                      "val": {
+                        "i128": {
+                          "hi": 0,
+                          "lo": 0
+                        }
+                      }
+                    },
+                    {
+                      "key": {
                         "symbol": "vesting_type"
                       },
                       "val": {
@@ -830,6 +841,17 @@
                     },
                     {
                       "key": {
+                        "symbol": "vested_before_topup"
+                      },
+                      "val": {
+                        "i128": {
+                          "hi": 0,
+                          "lo": 0
+                        }
+                      }
+                    },
+                    {
+                      "key": {
                         "symbol": "vesting_type"
                       },
                       "val": {
@@ -908,7 +930,7 @@
                           ]
                         },
                         "val": {
-                          "u32": 1
+                          "u32": 2
                         }
                       },
                       {
@@ -3479,6 +3501,17 @@
                 },
                 {
                   "key": {
+                    "symbol": "vested_before_topup"
+                  },
+                  "val": {
+                    "i128": {
+                      "hi": 0,
+                      "lo": 0
+                    }
+                  }
+                },
+                {
+                  "key": {
                     "symbol": "vesting_type"
                   },
                   "val": {
@@ -3646,6 +3679,17 @@
                     "i128": {
                       "hi": 0,
                       "lo": 20000
+                    }
+                  }
+                },
+                {
+                  "key": {
+                    "symbol": "vested_before_topup"
+                  },
+                  "val": {
+                    "i128": {
+                      "hi": 0,
+                      "lo": 0
                     }
                   }
                 },
@@ -3939,7 +3983,7 @@
             "data": {
               "vec": [
                 {
-                  "string": "caught panic 'ContractError::TokenNotAllowed' from contract function 'Symbol(obj#1043)'"
+                  "string": "caught panic 'ContractError::TokenNotAllowed' from contract function 'Symbol(obj#1059)'"
                 },
                 {
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"

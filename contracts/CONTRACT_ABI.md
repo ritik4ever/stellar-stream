@@ -252,7 +252,7 @@ in `contracts/src/test.rs`.
 
 ## Upgrade compatibility version
 
-`STREAM_LAYOUT_VERSION` (`u32`, currently `1`) is a compile-time constant in
+`STREAM_LAYOUT_VERSION` (`u32`, currently `2`) is a compile-time constant in
 `contracts/src/lib.rs`. Its value is written to the `ContractVersion` instance
 storage key by `initialize` and can be queried at any time via
 `get_contract_version()`. After migrating an existing deployment, the admin

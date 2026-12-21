@@ -18,5 +18,6 @@ Stream {
     canceled: true,
     paused: false,
     pause_started_at: None,
+    vested_before_topup: 0,
     metadata: None,
 }

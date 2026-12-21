@@ -217,6 +217,7 @@ pub(crate) fn create_fanout_stream(
             canceled: false,
             paused: false,
             pause_started_at: None,
+            vested_before_topup: 0,
             metadata: None,
         };
         env.storage()
