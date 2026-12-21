@@ -1,4 +1,11 @@
 import { CreateStreamPayload, OpenIssue, Stream } from "../types/stream";
+import {
+  ResponseCorrelationError,
+  announceOutcome,
+  beginAction,
+  correlateResponse,
+  type StreamAction,
+} from "./requestCorrelation";
 
 type CacheEntry<T> = {
   data: T;
@@ -31,6 +38,8 @@ export function getAuthToken(): string | null {
 export class ApiError extends Error {
   statusCode: number;
   details?: unknown;
+  /** The `X-Request-ID` of the stream action that failed, when there was one. */
+  requestId?: string;
 
   constructor(message: string, statusCode: number, details?: unknown) {
     super(message);
@@ -63,6 +72,47 @@ async function parseResponse<T>(response: Response): Promise<T> {
   }
 
   return body as T;
+}
+
+/**
+ * Sends a stream action and ties the response to it (SSB-2026-496).
+ *
+ * The request carries an `X-Request-ID`. A response that echoes someone else's
+ * ID, or is about a different stream, is NOT applied: it throws
+ * `ResponseCorrelationError`. A response that does not echo the ID at all is
+ * still applied (`unverified`), so this never makes a working setup fail.
+ * Every outcome is also announced to the other open tabs.
+ */
+async function runStreamAction(
+  action: StreamAction,
+  streamId: string | undefined,
+  url: string,
+  init: RequestInit,
+): Promise<Stream> {
+  const sent = beginAction(action, streamId);
+  const response = await fetch(url, {
+    ...init,
+    headers: { ...(init.headers as Record<string, string> | undefined), ...sent.headers },
+  }).catch((error: unknown) => {
+    announceOutcome(correlateResponse(sent, null));
+    throw error;
+  });
+
+  let stream: Stream;
+  try {
+    stream = (await parseResponse<{ data: Stream }>(response)).data;
+  } catch (error) {
+    // An error response still belongs to this request and this stream.
+    const failed = correlateResponse(sent, response);
+    announceOutcome(failed);
+    if (error instanceof ApiError && failed.status !== "mismatch") error.requestId = sent.requestId;
+    throw failed.status === "mismatch" ? new ResponseCorrelationError(failed) : error;
+  }
+
+  const outcome = correlateResponse(sent, response, stream?.id);
+  announceOutcome(outcome);
+  if (outcome.status === "mismatch") throw new ResponseCorrelationError(outcome);
+  return stream;
 }
 
 async function fetchWithCache<T>(
@@ -207,13 +257,11 @@ export async function createStream(
     headers["Authorization"] = `Bearer ${authToken}`;
   }
 
-  const response = await fetch(`${API_BASE}/streams`, {
+  return runStreamAction("create", undefined, `${API_BASE}/streams`, {
     method: "POST",
     headers,
     body: JSON.stringify(payload),
   });
-  const body = await parseResponse<{ data: Stream }>(response);
-  return body.data;
 }
 
 export interface StreamFeeEstimate {
@@ -246,12 +294,10 @@ export async function cancelStream(streamId: string): Promise<Stream> {
     headers["Authorization"] = `Bearer ${authToken}`;
   }
 
-  const response = await fetch(`${API_BASE}/streams/${streamId}/cancel`, {
+  return runStreamAction("cancel", streamId, `${API_BASE}/streams/${streamId}/cancel`, {
     method: "POST",
     headers,
   });
-  const body = await parseResponse<{ data: Stream }>(response);
-  return body.data;
 }
 
 export async function pauseStream(streamId: string): Promise<Stream> {
@@ -260,12 +306,10 @@ export async function pauseStream(streamId: string): Promise<Stream> {
     headers["Authorization"] = `Bearer ${authToken}`;
   }
 
-  const response = await fetch(`${API_BASE}/streams/${streamId}/pause`, {
+  return runStreamAction("pause", streamId, `${API_BASE}/streams/${streamId}/pause`, {
     method: "POST",
     headers,
   });
-  const body = await parseResponse<{ data: Stream }>(response);
-  return body.data;
 }
 
 export async function resumeStream(streamId: string): Promise<Stream> {
@@ -274,12 +318,10 @@ export async function resumeStream(streamId: string): Promise<Stream> {
     headers["Authorization"] = `Bearer ${authToken}`;
   }
 
-  const response = await fetch(`${API_BASE}/streams/${streamId}/resume`, {
+  return runStreamAction("resume", streamId, `${API_BASE}/streams/${streamId}/resume`, {
     method: "POST",
     headers,
   });
-  const body = await parseResponse<{ data: Stream }>(response);
-  return body.data;
 }
 
 export async function updateStreamStartAt(
@@ -293,13 +335,11 @@ export async function updateStreamStartAt(
     headers["Authorization"] = `Bearer ${authToken}`;
   }
 
-  const response = await fetch(`${API_BASE}/streams/${streamId}/start-time`, {
+  return runStreamAction("update_start", streamId, `${API_BASE}/streams/${streamId}/start-time`, {
     method: "PATCH",
     headers,
     body: JSON.stringify({ startAt }),
   });
-  const body = await parseResponse<{ data: Stream }>(response);
-  return body.data;
 }
 
 export async function listOpenIssues(): Promise<OpenIssue[]> {
@@ -435,13 +475,11 @@ export async function reconcileStream(streamId: string, txHash?: string): Promis
     headers["Authorization"] = `Bearer ${authToken}`;
   }
 
-  const response = await fetch(`${API_BASE}/streams/${streamId}/reconcile`, {
+  return runStreamAction("reconcile", streamId, `${API_BASE}/streams/${streamId}/reconcile`, {
     method: "POST",
     headers,
     body: txHash ? JSON.stringify({ txHash }) : undefined,
   });
-  const body = await parseResponse<{ data: Stream }>(response);
-  return body.data;
 }
 
 export function clearCache() {
