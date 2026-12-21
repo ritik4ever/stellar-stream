@@ -402,6 +402,17 @@
                     },
                     {
                       "key": {
+                        "symbol": "vested_before_topup"
+                      },
+                      "val": {
+                        "i128": {
+                          "hi": 0,
+                          "lo": 0
+                        }
+                      }
+                    },
+                    {
+                      "key": {
                         "symbol": "vesting_type"
                       },
                       "val": {
@@ -1608,7 +1619,7 @@
             "data": {
               "vec": [
                 {
-                  "string": "caught panic 'stream already paused' from contract function 'Symbol(obj#387)'"
+                  "string": "caught panic 'stream already paused' from contract function 'Symbol(obj#413)'"
                 },
                 {
                   "u64": 1
