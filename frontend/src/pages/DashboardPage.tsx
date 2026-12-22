@@ -388,6 +388,7 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
             setEditingStream({ stream, triggerRef })
           }
           onOpenStream={setDetailStreamId}
+          activeStreamId={detailStreamId}
           onLoadMore={loadMore}
           hasMore={hasMore}
           loadingMore={loadingMore}

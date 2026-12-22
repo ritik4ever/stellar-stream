@@ -22,6 +22,17 @@ import {
   type OptionalStreamColumn,
 } from "../hooks/useStreamTableColumns";
 import { useWebSocket } from "../hooks/useWebSocket";
+import {
+  DEFAULT_STREAM_SORT_KEY,
+  STREAM_SORT_KEYS,
+  STREAM_SORT_LABELS,
+  describeStreamSort,
+  isStartTimeSort,
+  isStreamSortKey,
+  sortStreamsStable,
+  startTimeTieInfo,
+  type StreamSortKey,
+} from "../utils/streamSort";
 
 interface StreamsTableProps {
   streams: Stream[];
@@ -45,6 +56,8 @@ interface StreamsTableProps {
   onRetryLoad?: () => void;
   loadMoreError?: string | null;
   loadMoreStatus?: string | null;
+  /** ID of the stream currently open in the detail drawer, if any. */
+  activeStreamId?: string | null;
 }
 
 const SKELETON_ROW_COUNT = 6;
@@ -114,6 +127,7 @@ export function StreamsTable({
   onRetryLoad,
   loadMoreError,
   loadMoreStatus,
+  activeStreamId = null,
 }: StreamsTableProps) {
   const { visibility, toggleColumn, isVisible } = useStreamTableColumns();
   const [columnsOpen, setColumnsOpen] = useState(false);
@@ -176,9 +190,22 @@ export function StreamsTable({
 
   const exportUrl = useMemo(() => getExportCsvUrl(filters as Record<string, string>), [filters]);
 
+  const [sortKey, setSortKey] = useState<StreamSortKey>(DEFAULT_STREAM_SORT_KEY);
+
   const sortedStreams = useMemo(
-    () => [...streams].sort((a, b) => a.id.localeCompare(b.id)),
-    [streams],
+    () => sortStreamsStable(streams, sortKey),
+    [streams, sortKey],
+  );
+
+  // Tie groups are only meaningful (and only shown) for start-time sorts.
+  const startTies = useMemo(
+    () => (isStartTimeSort(sortKey) ? startTimeTieInfo(sortedStreams) : null),
+    [sortKey, sortedStreams],
+  );
+
+  const sortHint = useMemo(
+    () => describeStreamSort(sortedStreams, sortKey),
+    [sortedStreams, sortKey],
   );
 
   const streamsWithProgress = useMemo(
@@ -376,6 +403,7 @@ export function StreamsTable({
   ) => {
     const progressUpdate = streamProgressUpdates.get(stream.id);
     const streamWithProgress = progressUpdate ? { ...stream, progress: progressUpdate } : stream;
+    const startTie = startTies?.get(stream.id);
     return (
       <StreamRow
         key={stream.id}
@@ -388,6 +416,9 @@ export function StreamsTable({
         isExpanded={expandedStreamId === stream.id}
         healthBadges={getHealthBadges(streamWithProgress)}
         isSelected={selectedStreamIds.has(stream.id)}
+        isOpenInDetail={activeStreamId != null && activeStreamId === stream.id}
+        startTiePosition={startTie?.position}
+        startTieSize={startTie?.size}
         visibleOptionalColumns={visibleOptionalColumns}
         colSpan={colCount}
         measureRef={measureRef}
@@ -497,6 +528,25 @@ export function StreamsTable({
           </label>
           <h2 style={{ margin: 0 }}>Live Streams</h2>
           <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+            <div className="streams-sort">
+              <label htmlFor="streams-sort-select">Sort</label>
+              <select
+                id="streams-sort-select"
+                data-testid="streams-sort-select"
+                aria-describedby="streams-sort-hint"
+                value={sortKey}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (isStreamSortKey(next)) setSortKey(next);
+                }}
+              >
+                {STREAM_SORT_KEYS.map((key) => (
+                  <option key={key} value={key}>
+                    {STREAM_SORT_LABELS[key]}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div className="column-toggle" ref={columnsRef} style={{ position: "relative" }}>
               <button
                 type="button"
@@ -557,6 +607,14 @@ export function StreamsTable({
             </a>
           </div>
         </div>
+        <p
+          id="streams-sort-hint"
+          data-testid="streams-sort-hint"
+          className="muted streams-sort-hint"
+          aria-live="polite"
+        >
+          {sortHint}
+        </p>
 
         <div
           ref={setScrollElement}
@@ -770,6 +828,9 @@ interface StreamRowProps {
   isFinalised: boolean;
   isExpanded: boolean;
   isSelected: boolean;
+  isOpenInDetail: boolean;
+  startTiePosition?: number;
+  startTieSize?: number;
   healthBadges: ReturnType<typeof getHealthBadges>;
   visibleOptionalColumns: OptionalStreamColumn[];
   colSpan: number;
@@ -790,6 +851,9 @@ const StreamRow = memo(function StreamRow({
   isFinalised,
   isExpanded,
   isSelected,
+  isOpenInDetail,
+  startTiePosition,
+  startTieSize,
   healthBadges,
   visibleOptionalColumns,
   colSpan,
@@ -807,10 +871,26 @@ const StreamRow = memo(function StreamRow({
   const isPaused = stream.progress.status === "paused";
   const isActive = stream.progress.status === "active";
   const show = (col: OptionalStreamColumn) => visibleOptionalColumns.includes(col);
+  const startTie =
+    startTiePosition !== undefined && startTieSize !== undefined && startTieSize > 1
+      ? { position: startTiePosition, size: startTieSize }
+      : null;
+  const rowClassName =
+    [isSelected ? "stream-row--selected" : "", isOpenInDetail ? "stream-row--active" : ""]
+      .filter(Boolean)
+      .join(" ") || undefined;
 
   return (
     <>
-      <tr ref={measureRef} data-index={dataIndex}>
+      <tr
+        ref={measureRef}
+        data-index={dataIndex}
+        className={rowClassName}
+        data-selected={isSelected ? "true" : undefined}
+        data-active={isOpenInDetail ? "true" : undefined}
+        aria-current={isOpenInDetail ? "true" : undefined}
+        data-start-tie={startTie ? `${startTie.position}/${startTie.size}` : undefined}
+      >
         <td data-label="Select">
           <label className="stream-row-select">
             <input
@@ -836,6 +916,25 @@ const StreamRow = memo(function StreamRow({
           >
             {isExpanded ? "▲" : "▼"} {stream.id}
           </button>
+          {startTie && (
+            <span
+              className="stream-tie-badge"
+              data-testid={`stream-tie-badge-${stream.id}`}
+              title="Shares its start time with another stream. Order: earlier created first, then by stream ID."
+            >
+              <span aria-hidden="true">{`Same start · ${startTie.position} of ${startTie.size}`}</span>
+              <span className="sr-only">
+                {`Same start time as ${startTie.size - 1} other stream${
+                  startTie.size - 1 === 1 ? "" : "s"
+                }, shown ${startTie.position} of ${startTie.size}`}
+              </span>
+            </span>
+          )}
+          {isOpenInDetail && (
+            <span className="stream-open-marker" data-testid={`stream-open-marker-${stream.id}`}>
+              Open in detail
+            </span>
+          )}
         </td>
         <td data-label="Sender">
           <CopyableAddress address={stream.sender} truncationMode="end" />
@@ -952,6 +1051,9 @@ const StreamRow = memo(function StreamRow({
   prev.stream === next.stream &&
   prev.isExpanded === next.isExpanded &&
   prev.isSelected === next.isSelected &&
+  prev.isOpenInDetail === next.isOpenInDetail &&
+  prev.startTiePosition === next.startTiePosition &&
+  prev.startTieSize === next.startTieSize &&
   prev.isScheduled === next.isScheduled &&
   prev.isFinalised === next.isFinalised &&
   prev.dataIndex === next.dataIndex &&
