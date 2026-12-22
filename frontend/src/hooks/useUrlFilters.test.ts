@@ -181,6 +181,47 @@ describe("useUrlFilters", () => {
         expect(searchParams2.has("page")).toBe(false);
     });
 
+    it("should read order from URL and sync it back", () => {
+        const url = new URL("http://localhost/?sort=durationSeconds&order=asc");
+        vi.stubGlobal("location", {
+            ...window.location,
+            search: url.search,
+        });
+
+        const { result } = renderHook(() => useUrlFilters());
+
+        expect(result.current.filters.sort).toBe("durationSeconds");
+        expect(result.current.filters.order).toBe("asc");
+
+        act(() => {
+            result.current.setFilters({
+                status: "",
+                asset: "",
+                sender: "",
+                recipient: "",
+                sort: "durationSeconds",
+                order: "desc",
+            });
+        });
+
+        expect(
+            new URLSearchParams(window.location.search).get("order"),
+        ).toBe("desc");
+
+        act(() => {
+            result.current.setFilters({
+                status: "",
+                asset: "",
+                sender: "",
+                recipient: "",
+                sort: "",
+                order: undefined,
+            });
+        });
+
+        expect(new URLSearchParams(window.location.search).has("order")).toBe(false);
+    });
+
     it("should handle opening and closing streams via URL", () => {
         const { result } = renderHook(() => useUrlFilters());
 

@@ -26,9 +26,15 @@ function parsePage(raw: string | null): number | undefined {
     return !isNaN(n) && n >= 1 ? n : undefined;
 }
 
+function parseOrder(raw: string | null): "asc" | "desc" | undefined {
+    const v = sanitizeString(raw).toLowerCase();
+    return v === "asc" || v === "desc" ? v : undefined;
+}
+
 function readParams(): { view: ViewMode; filters: ListStreamsFilters; streamId: string | null } {
     const p = new URLSearchParams(window.location.search);
     const rawStreamId = sanitizeString(p.get("streamId"), 128);
+    const order = parseOrder(p.get("order"));
     return {
         view: parseViewMode(p.get("view")),
         streamId: rawStreamId || null,
@@ -38,6 +44,7 @@ function readParams(): { view: ViewMode; filters: ListStreamsFilters; streamId: 
             sender: sanitizeString(p.get("sender")),
             recipient: sanitizeString(p.get("recipient")),
             sort: sanitizeString(p.get("sort")),
+            ...(order ? { order } : {}),
             page: parsePage(p.get("page")),
         },
     };
@@ -51,6 +58,7 @@ function buildSearch(view: ViewMode, filters: ListStreamsFilters, streamId: stri
     if (filters.sender) p.set("sender", filters.sender);
     if (filters.recipient) p.set("recipient", filters.recipient);
     if (filters.sort) p.set("sort", filters.sort);
+    if (filters.order) p.set("order", filters.order);
     if (filters.page && filters.page > 1) p.set("page", String(filters.page));
     if (streamId) p.set("streamId", streamId);
     const s = p.toString();

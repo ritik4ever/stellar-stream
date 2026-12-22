@@ -191,6 +191,42 @@ describe("useStreamFilter", () => {
     expect(result.current.filteredStreams[0].id).toBe("stream_1");
   });
 
+  it("initializes and syncs sort/order URL parameters", () => {
+    window.history.replaceState(null, "", "/?sort=durationSeconds&order=desc");
+
+    const { result } = renderHook(() => useStreamFilter(mockStreams));
+
+    expect(result.current.filters.sort).toBe("durationSeconds");
+    expect(result.current.filters.order).toBe("desc");
+
+    act(() => {
+      result.current.setFilter("sort", "status");
+      result.current.setFilter("order", "asc");
+    });
+
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("sort")).toBe("status");
+    expect(params.get("order")).toBe("asc");
+
+    act(() => {
+      result.current.setFilter("sort", "");
+      result.current.setFilter("order", "");
+    });
+
+    const cleared = new URLSearchParams(window.location.search);
+    expect(cleared.has("sort")).toBe(false);
+    expect(cleared.has("order")).toBe(false);
+  });
+
+  it("ignores invalid order URL values", () => {
+    window.history.replaceState(null, "", "/?sort=createdAt&order=sideways");
+
+    const { result } = renderHook(() => useStreamFilter(mockStreams));
+
+    expect(result.current.filters.sort).toBe("createdAt");
+    expect(result.current.filters.order).toBe("");
+  });
+
   it("searches with q param (partial match across fields)", () => {
     const { result } = renderHook(() => useStreamFilter(mockStreams));
     

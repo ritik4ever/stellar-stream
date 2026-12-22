@@ -22,6 +22,17 @@ import {
   type OptionalStreamColumn,
 } from "../hooks/useStreamTableColumns";
 import { useWebSocket } from "../hooks/useWebSocket";
+import {
+  DEFAULT_STREAM_SORT,
+  STREAM_SORT_FIELDS,
+  STREAM_SORT_LABELS,
+  nextStreamSort,
+  parseStreamSort,
+  sortStreams,
+  streamSortKey,
+  type StreamSort,
+  type StreamSortField,
+} from "../utils/streamSort";
 
 interface StreamsTableProps {
   streams: Stream[];
@@ -45,6 +56,8 @@ interface StreamsTableProps {
   onRetryLoad?: () => void;
   loadMoreError?: string | null;
   loadMoreStatus?: string | null;
+  sort?: StreamSort;
+  onSortChange?: (sort: StreamSort) => void;
 }
 
 const SKELETON_ROW_COUNT = 6;
@@ -95,6 +108,40 @@ function formatDuration(seconds: number): string {
   return `${(seconds / 86400).toFixed(1)}d`;
 }
 
+function SortableHeader({
+  field,
+  sort,
+  onSort,
+}: {
+  field: StreamSortField;
+  sort: StreamSort;
+  onSort: (next: StreamSort) => void;
+}) {
+  const label = STREAM_SORT_LABELS[field];
+  const isActive = sort.field === field;
+  const ariaSort = isActive
+    ? sort.direction === "asc"
+      ? "ascending"
+      : "descending"
+    : "none";
+
+  return (
+    <th aria-sort={ariaSort}>
+      <button
+        type="button"
+        className={`streams-sort-header${isActive ? " streams-sort-header--active" : ""}`}
+        onClick={() => onSort(nextStreamSort(sort, field))}
+        title={`Sort by ${label}`}
+      >
+        {label}
+        <span className="streams-sort-icon" aria-hidden="true">
+          {isActive ? (sort.direction === "asc" ? "▲" : "▼") : "↕"}
+        </span>
+      </button>
+    </th>
+  );
+}
+
 export function StreamsTable({
   streams,
   loading = false,
@@ -114,6 +161,8 @@ export function StreamsTable({
   onRetryLoad,
   loadMoreError,
   loadMoreStatus,
+  sort,
+  onSortChange,
 }: StreamsTableProps) {
   const { visibility, toggleColumn, isVisible } = useStreamTableColumns();
   const [columnsOpen, setColumnsOpen] = useState(false);
@@ -122,6 +171,24 @@ export function StreamsTable({
   const tableWrapperRef = useRef<HTMLDivElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const [streamProgressUpdates, setStreamProgressUpdates] = useState<Map<string, Stream["progress"]>>(new Map());
+  const [internalSort, setInternalSort] = useState<StreamSort>(() =>
+    parseStreamSort(filters.sort, filters.order),
+  );
+  const activeSort = sort ?? internalSort;
+
+  useEffect(() => {
+    if (sort !== undefined) return;
+    setInternalSort(parseStreamSort(filters.sort, filters.order));
+  }, [filters.sort, filters.order, sort]);
+
+  const handleSortChange = useCallback(
+    (next: StreamSort) => {
+      if (streamSortKey(next) === streamSortKey(activeSort)) return;
+      if (sort === undefined) setInternalSort(next);
+      onSortChange?.(next);
+    },
+    [activeSort, onSortChange, sort],
+  );
 
   const wsUrl = import.meta.env.VITE_WS_URL ?? "";
   const { readyState } = useWebSocket<{
@@ -176,21 +243,21 @@ export function StreamsTable({
 
   const exportUrl = useMemo(() => getExportCsvUrl(filters as Record<string, string>), [filters]);
 
-  const sortedStreams = useMemo(
-    () => [...streams].sort((a, b) => a.id.localeCompare(b.id)),
-    [streams],
-  );
-
   const streamsWithProgress = useMemo(
     () =>
-      sortedStreams.map((stream) => {
+      streams.map((stream) => {
         const progressUpdate = streamProgressUpdates.get(stream.id);
         if (progressUpdate) {
           return { ...stream, progress: progressUpdate };
         }
         return stream;
       }),
-    [sortedStreams, streamProgressUpdates],
+    [streams, streamProgressUpdates],
+  );
+
+  const sortedStreams = useMemo(
+    () => sortStreams(streamsWithProgress, activeSort),
+    [streamsWithProgress, activeSort],
   );
 
   const visibleOptionalColumns = useMemo(
@@ -321,6 +388,16 @@ export function StreamsTable({
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
   const shouldVirtualize = !loading && sortedStreams.length >= VIRTUALIZATION_THRESHOLD;
 
+  const sortSignature = streamSortKey(activeSort);
+  const previousSortSignatureRef = useRef(sortSignature);
+  useEffect(() => {
+    if (previousSortSignatureRef.current === sortSignature) return;
+    previousSortSignatureRef.current = sortSignature;
+    if (scrollElement && typeof scrollElement.scrollTo === "function") {
+      scrollElement.scrollTo({ top: 0 });
+    }
+  }, [sortSignature, scrollElement]);
+
   const rowVirtualizer = useVirtualizer({
     count: shouldVirtualize ? sortedStreams.length : 0,
     getScrollElement: () => scrollElement,
@@ -367,7 +444,7 @@ export function StreamsTable({
   useLayoutEffect(() => {
     if (!shouldVirtualize || !scrollElement) return;
     rowVirtualizer.measure();
-  }, [expandedStreamId, shouldVirtualize, scrollElement, visibleOptionalColumns, rowVirtualizer]);
+  }, [expandedStreamId, shouldVirtualize, scrollElement, visibleOptionalColumns, rowVirtualizer, sortSignature]);
 
   const renderStreamRow = (
     stream: Stream,
@@ -496,7 +573,64 @@ export function StreamsTable({
             </span>
           </label>
           <h2 style={{ margin: 0 }}>Live Streams</h2>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+            <div className="streams-sort-controls">
+              <label className="sr-only" htmlFor="streams-sort-field">
+                Sort streams by
+              </label>
+              <select
+                id="streams-sort-field"
+                className="streams-sort-select"
+                value={activeSort.field}
+                onChange={(e) =>
+                  handleSortChange({
+                    field: e.target.value as StreamSortField,
+                    direction: activeSort.direction,
+                  })
+                }
+                aria-label="Sort streams by"
+              >
+                {STREAM_SORT_FIELDS.map((field) => (
+                  <option key={field} value={field}>
+                    {STREAM_SORT_LABELS[field]}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn-ghost streams-sort-direction"
+                onClick={() =>
+                  handleSortChange({
+                    ...activeSort,
+                    direction: activeSort.direction === "asc" ? "desc" : "asc",
+                  })
+                }
+                aria-label={`Sort direction: ${
+                  activeSort.direction === "asc" ? "ascending" : "descending"
+                }. Click to reverse.`}
+              >
+                {activeSort.direction === "asc" ? "↑ Asc" : "↓ Desc"}
+              </button>
+              {streamSortKey(activeSort) !== streamSortKey(DEFAULT_STREAM_SORT) && (
+                <button
+                  type="button"
+                  className="btn-ghost streams-sort-reset"
+                  onClick={() => handleSortChange(DEFAULT_STREAM_SORT)}
+                >
+                  Reset sort
+                </button>
+              )}
+            </div>
+            <span
+              className="sr-only"
+              aria-live="polite"
+              aria-atomic="true"
+              data-testid="streams-sort-status"
+            >
+              {`Sorted by ${STREAM_SORT_LABELS[activeSort.field]}, ${
+                activeSort.direction === "asc" ? "ascending" : "descending"
+              }`}
+            </span>
             <div className="column-toggle" ref={columnsRef} style={{ position: "relative" }}>
               <button
                 type="button"
@@ -597,15 +731,39 @@ export function StreamsTable({
                     data-testid="streams-table-header-select-all"
                   />
                 </th>
-                <th>ID</th>
-                <th>Sender</th>
-                <th>Recipient</th>
-                {isVisible("assetCode") && <th>Asset</th>}
-                {isVisible("duration") && <th>Duration</th>}
-                {isVisible("ratePerSecond") && <th>Rate / sec</th>}
-                {isVisible("pausedDuration") && <th>Paused</th>}
-                <th>Progress</th>
-                <th>Status</th>
+                <SortableHeader field="id" sort={activeSort} onSort={handleSortChange} />
+                <SortableHeader field="sender" sort={activeSort} onSort={handleSortChange} />
+                <SortableHeader field="recipient" sort={activeSort} onSort={handleSortChange} />
+                {isVisible("assetCode") && (
+                  <SortableHeader field="assetCode" sort={activeSort} onSort={handleSortChange} />
+                )}
+                {isVisible("duration") && (
+                  <SortableHeader
+                    field="durationSeconds"
+                    sort={activeSort}
+                    onSort={handleSortChange}
+                  />
+                )}
+                {isVisible("ratePerSecond") && (
+                  <SortableHeader
+                    field="ratePerSecond"
+                    sort={activeSort}
+                    onSort={handleSortChange}
+                  />
+                )}
+                {isVisible("pausedDuration") && (
+                  <SortableHeader
+                    field="pausedDuration"
+                    sort={activeSort}
+                    onSort={handleSortChange}
+                  />
+                )}
+                <SortableHeader
+                  field="percentComplete"
+                  sort={activeSort}
+                  onSort={handleSortChange}
+                />
+                <SortableHeader field="status" sort={activeSort} onSort={handleSortChange} />
                 <th>Actions</th>
               </tr>
             </thead>
@@ -626,7 +784,7 @@ export function StreamsTable({
                   )}
                   {resolvedVirtualRows.map((virtualRow) =>
                     renderStreamRow(
-                      streamsWithProgress[virtualRow.index],
+                      sortedStreams[virtualRow.index],
                       virtualRow.index,
                       rowVirtualizer.measureElement,
                     ),
@@ -641,7 +799,7 @@ export function StreamsTable({
                   )}
                 </>
               ) : (
-                streamsWithProgress.map((stream, index) => renderStreamRow(stream, index))
+                sortedStreams.map((stream, index) => renderStreamRow(stream, index))
               )}
             </tbody>
           </table>
