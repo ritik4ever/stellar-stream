@@ -1,11 +1,17 @@
 import { listStreams, calculateProgress, nowInSeconds } from "./streamStore";
 import { broadcastStreamProgress } from "./websocket";
+import { ProgressBroadcastOrdering } from "./progressBroadcastOrdering";
 import { logger } from "../logger";
 
 let broadcasterInterval: NodeJS.Timeout | null = null;
 let broadcasterInFlight = false;
+const progressOrdering = new ProgressBroadcastOrdering();
 
-async function runBroadcastCycle(): Promise<void> {
+export function resetStreamProgressBroadcaster(): void {
+  progressOrdering.reset();
+}
+
+export async function runStreamProgressBroadcastCycle(): Promise<void> {
   if (broadcasterInFlight) {
     return;
   }
@@ -17,6 +23,14 @@ async function runBroadcastCycle(): Promise<void> {
 
     for (const stream of streams) {
       const progress = calculateProgress(stream, now);
+      const snapshot = {
+        timestamp: now,
+        vestedAmount: progress.vestedAmount,
+        percentComplete: progress.percentComplete,
+      };
+      if (!progressOrdering.shouldBroadcast(stream.id, snapshot)) {
+        continue;
+      }
       broadcastStreamProgress(stream.id, progress.vestedAmount, progress.percentComplete);
     }
 
@@ -38,7 +52,7 @@ export function startStreamProgressBroadcaster(intervalMs = 5000): void {
   logger.info({ intervalMs }, "stream progress broadcaster started");
 
   broadcasterInterval = setInterval(() => {
-    runBroadcastCycle().catch((err) => {
+    runStreamProgressBroadcastCycle().catch((err) => {
       logger.error({ err }, "broadcast cycle error");
     });
   }, intervalMs);

@@ -39,6 +39,19 @@ $A_{vested} + A_{remaining} = A_{total}$
 
 ---
 
+## 1.2 WebSocket Progress Broadcast Ordering (SSB-2026-475)
+
+`streamProgressBroadcaster` evaluates active streams on each cycle and emits progress updates over WebSocket. Broadcast ordering is enforced per stream in both the broadcaster and the WebSocket service so subscribers never observe progress moving backwards.
+
+Ordering guarantee:
+
+1. **Monotonic per stream**: For each `streamId`, an update is only accepted when its timestamp is not older than the last accepted update and both `vestedAmount` and `percentComplete` are not lower than the last accepted values. Regressed snapshots (for example after system clock skew) are dropped.
+2. **Deterministic same-timestamp ordering**: When two updates share the same timestamp, higher progress is accepted while lower progress and identical duplicates are dropped. Accepted updates therefore remain non-decreasing regardless of arrival order.
+3. **Stale replay prevention across reconnects**: Per-stream ordering state lives on the server and persists while clients disconnect and reconnect. A reconnect that replays an older or lower progress update does not receive that stale snapshot; subsequent monotonic updates are delivered normally.
+4. **Stream isolation**: Ordering state is tracked independently for each stream; a regression on one stream never blocks progress broadcasts for another stream.
+
+---
+
 ## 2. Distinguishing Normal Empty Case from Clock Regression Failure
 
 Before stream start (`at < stream.startAt`), zero vested amount and zero percentage complete is expected and healthy. Operators and automated alerting systems must distinguish this normal empty case from clock regression failures:
@@ -125,7 +138,13 @@ Run unit and boundary regression tests:
 
 ```bash
 cd backend
-npx vitest run src/services/streamStore.progress.test.ts src/services/streamProgressOutcome.test.ts
+npx vitest run \
+  src/services/streamStore.progress.test.ts \
+  src/services/streamProgressOutcome.test.ts \
+  src/services/progressBroadcastOrdering.test.ts \
+  src/services/streamProgressBroadcaster.test.ts \
+  src/services/streamProgressBroadcaster.integration.test.ts \
+  src/services/websocket.isolation.test.ts
 ```
 
-All boundary cases (before start, at start, at end, paused, canceled, clock regression, secret redaction, and metric updates) are validated.
+All boundary cases (before start, at start, at end, paused, canceled, clock regression, secret redaction, metric updates, same-timestamp ordering, reconnect stale-update replay, and monotonic WebSocket progress delivery) are validated without live funds.

@@ -337,6 +337,52 @@ describe("WebSocket cross-user event isolation", () => {
       expect(msg).toHaveProperty("timestamp");
       expect(typeof msg.timestamp).toBe("number");
     });
+
+    it("delivers monotonic progress when two updates share the same timestamp", async () => {
+      await subscribeToStream(clientA, STREAM_A);
+      const sameTimestamp = 1_700_000_000_000;
+
+      const collectPromise = collectMessages(clientA, 300);
+      broadcastStreamProgress(STREAM_A, 250, 25, sameTimestamp);
+      broadcastStreamProgress(STREAM_A, 100, 10, sameTimestamp);
+      broadcastStreamProgress(STREAM_A, 500, 50, sameTimestamp);
+      const received = await collectPromise;
+
+      expect(received).toHaveLength(2);
+      expect(received.map((msg) => msg.vestedAmount)).toEqual([250, 500]);
+      expect(received.map((msg) => msg.percentComplete)).toEqual([25, 50]);
+      expect(received.map((msg) => msg.timestamp)).toEqual([
+        sameTimestamp,
+        sameTimestamp,
+      ]);
+    });
+
+    it("drops a stale replayed update after a client reconnects and resubscribes", async () => {
+      await subscribeToStream(clientA, STREAM_A);
+      const timestamp = 1_700_000_000_000;
+
+      const firstMessage = waitForMessage(clientA, 500);
+      broadcastStreamProgress(STREAM_A, 600, 60, timestamp);
+      await firstMessage;
+
+      await closeClient(clientA);
+      const reconnected = await connectClient(wsUrl);
+      await subscribeToStream(reconnected, STREAM_A);
+
+      const staleReplayCollection = collectMessages(reconnected, 200);
+      broadcastStreamProgress(STREAM_A, 300, 30, timestamp - 1000);
+      broadcastStreamProgress(STREAM_A, 400, 40, timestamp);
+      const staleMessages = await staleReplayCollection;
+      expect(staleMessages).toHaveLength(0);
+
+      const freshMessage = waitForMessage(reconnected, 500);
+      broadcastStreamProgress(STREAM_A, 700, 70, timestamp + 1000);
+      const message = await freshMessage;
+      expect(message.vestedAmount).toBe(700);
+      expect(message.percentComplete).toBe(70);
+
+      await closeClient(reconnected);
+    });
   });
 
   // -------------------------------------------------------------------------
