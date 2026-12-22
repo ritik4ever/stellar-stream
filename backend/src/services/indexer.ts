@@ -327,6 +327,30 @@ function loadCheckpoint(db: any): void {
   }
 }
 
+/**
+ * Reads the persisted checkpoint ledger from SQLite without mutating in-memory
+ * state. Returns `0` when the cursor table is readable and no checkpoint has
+ * been written yet, or `null` when persisted state cannot be read.
+ */
+export function getPersistedIndexedLedger(): number | null {
+  try {
+    const db = getDb();
+    const row = db
+      .prepare(`SELECT last_ledger_sequence FROM ${INDEXER_CURSOR_TABLE} WHERE id = @id`)
+      .get({ id: CHECKPOINT_ROW_ID }) as { last_ledger_sequence: number } | undefined;
+
+    if (!row) {
+      return 0;
+    }
+
+    return typeof row.last_ledger_sequence === "number" && Number.isFinite(row.last_ledger_sequence)
+      ? row.last_ledger_sequence
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function saveCheckpoint(db: any, ledgerSequence: number): void {
   db.transaction(() => {
     const existing = db

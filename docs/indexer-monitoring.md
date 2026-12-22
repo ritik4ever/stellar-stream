@@ -227,3 +227,17 @@ The following optional settings are validated during startup in `backend/src/con
 | `INDEXER_MONITOR_MAX_CONSECUTIVE_ERRORS` | `5` | positive integer | Operational threshold aligned with the circuit-breaker failure budget. |
 
 Invalid values fail before the service starts, with the environment variable name and a non-sensitive validation message.
+
+---
+
+## Indexer gap escalation invariants
+
+`evaluateIndexerGapEscalation()` and `dispatchIndexerGapAlert()` in `backend/src/services/indexerMonitor.ts` preserve two invariants when escalating a missing-ledger gap at `INDEXER_MONITOR_MAX_LEDGER_LAG` (default `100`):
+
+1. **Persisted state and visible result agree or explicitly report uncertainty.**
+   Before escalating, the monitor compares the in-memory `IndexerMonitoringSnapshot.indexedLedger` against the persisted `indexer_cursor.last_ledger_sequence` read via `getPersistedIndexedLedger()`.
+   - When both agree (`persistedStateAgreement: "agreed"`), `currentGap` and `lastIndexedLedger` reflect the verified checkpoint.
+   - When the persisted checkpoint cannot be read (`"unavailable"`) or disagrees with in-memory state (`"disagreed"`), the result explicitly reports `status: "uncertain"` and `uncertain: true` and suppresses false-certainty alerting.
+
+2. **RPC recovery before alert dispatch suppresses the alert.**
+   `dispatchIndexerGapAlert()` re-checks both the live snapshot and the persisted checkpoint immediately before invoking the alert sender. If RPC recovers and closes `currentGap` below the alert threshold before the alert is sent, dispatch is cancelled and `status: "recovered_before_alert"` (`alertSent: false`) is returned.
