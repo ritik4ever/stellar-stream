@@ -159,6 +159,36 @@ exports[`StreamsTable snapshots > matches snapshot when empty 1`] = `
       style="display: flex; align-items: center; gap: 0.5rem;"
     >
       <div
+        class="streams-sort"
+      >
+        <label
+          for="streams-sort-select"
+        >
+          Sort
+        </label>
+        <select
+          aria-describedby="streams-sort-hint"
+          data-testid="streams-sort-select"
+          id="streams-sort-select"
+        >
+          <option
+            value="id"
+          >
+            Stream ID
+          </option>
+          <option
+            value="startAsc"
+          >
+            Start time (earliest first)
+          </option>
+          <option
+            value="startDesc"
+          >
+            Start time (latest first)
+          </option>
+        </select>
+      </div>
+      <div
         class="column-toggle"
         style="position: relative;"
       >
@@ -181,6 +211,14 @@ exports[`StreamsTable snapshots > matches snapshot when empty 1`] = `
       </a>
     </div>
   </div>
+  <p
+    aria-live="polite"
+    class="muted streams-sort-hint"
+    data-testid="streams-sort-hint"
+    id="streams-sort-hint"
+  >
+    Streams with the same start time always keep the same order: earlier created first, then by stream ID.
+  </p>
   <div
     class="streams-table-scroll"
     data-testid="streams-table-scroll"
@@ -392,6 +430,36 @@ exports[`StreamsTable snapshots > matches snapshot while loading 1`] = `
       style="display: flex; align-items: center; gap: 0.5rem;"
     >
       <div
+        class="streams-sort"
+      >
+        <label
+          for="streams-sort-select"
+        >
+          Sort
+        </label>
+        <select
+          aria-describedby="streams-sort-hint"
+          data-testid="streams-sort-select"
+          id="streams-sort-select"
+        >
+          <option
+            value="id"
+          >
+            Stream ID
+          </option>
+          <option
+            value="startAsc"
+          >
+            Start time (earliest first)
+          </option>
+          <option
+            value="startDesc"
+          >
+            Start time (latest first)
+          </option>
+        </select>
+      </div>
+      <div
         class="column-toggle"
         style="position: relative;"
       >
@@ -414,6 +482,14 @@ exports[`StreamsTable snapshots > matches snapshot while loading 1`] = `
       </a>
     </div>
   </div>
+  <p
+    aria-live="polite"
+    class="muted streams-sort-hint"
+    data-testid="streams-sort-hint"
+    id="streams-sort-hint"
+  >
+    Streams with the same start time always keep the same order: earlier created first, then by stream ID.
+  </p>
   <div
     class="streams-table-scroll"
     data-testid="streams-table-scroll"
@@ -901,6 +977,36 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
       style="display: flex; align-items: center; gap: 0.5rem;"
     >
       <div
+        class="streams-sort"
+      >
+        <label
+          for="streams-sort-select"
+        >
+          Sort
+        </label>
+        <select
+          aria-describedby="streams-sort-hint"
+          data-testid="streams-sort-select"
+          id="streams-sort-select"
+        >
+          <option
+            value="id"
+          >
+            Stream ID
+          </option>
+          <option
+            value="startAsc"
+          >
+            Start time (earliest first)
+          </option>
+          <option
+            value="startDesc"
+          >
+            Start time (latest first)
+          </option>
+        </select>
+      </div>
+      <div
         class="column-toggle"
         style="position: relative;"
       >
@@ -923,6 +1029,14 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
       </a>
     </div>
   </div>
+  <p
+    aria-live="polite"
+    class="muted streams-sort-hint"
+    data-testid="streams-sort-hint"
+    id="streams-sort-hint"
+  >
+    Streams with the same start time always keep the same order: earlier created first, then by stream ID.
+  </p>
   <div
     class="streams-table-scroll"
     data-testid="streams-table-scroll"
