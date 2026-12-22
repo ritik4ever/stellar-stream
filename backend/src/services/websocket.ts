@@ -7,6 +7,7 @@ interface WebSocketMessage {
   streamId?: string;
   vestedAmount?: number;
   percentComplete?: number;
+  sequence?: number;
   timestamp?: number;
 }
 
@@ -101,6 +102,7 @@ export function broadcastStreamProgress(
   streamId: string,
   vestedAmount: number,
   percentComplete: number,
+  sequence?: number,
 ): void {
   if (!wss) {
     return;
@@ -111,6 +113,7 @@ export function broadcastStreamProgress(
     streamId,
     vestedAmount,
     percentComplete,
+    ...(sequence !== undefined ? { sequence } : {}),
     timestamp: Date.now(),
   };
 

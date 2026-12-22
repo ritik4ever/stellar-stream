@@ -129,3 +129,14 @@ npx vitest run src/services/streamStore.progress.test.ts src/services/streamProg
 ```
 
 All boundary cases (before start, at start, at end, paused, canceled, clock regression, secret redaction, and metric updates) are validated.
+
+---
+
+## 7. Broadcast Ordering & Interruption Recovery (`#1708`)
+
+`backend/src/services/streamProgressBroadcaster.ts` maintains per-stream monotonic broadcast state (`vestedAmount`, `percentComplete`, `timestamp`, and `sequence`) and a cycle generation counter across restarts:
+
+- **No duplicate or stale replays**: If a cycle encounters an older timestamp, a regressed `vestedAmount`/`percentComplete`, or an identical snapshot already emitted for a stream, the broadcast is skipped.
+- **Interruption safety**: Calling `stopStreamProgressBroadcaster()` increments the generation counter and clears `broadcasterInFlight`, aborting any interrupted cycle before it can emit stale updates after restart while preserving committed per-stream state so subsequent progress is neither dropped nor duplicated.
+- **Sequence tracking**: `broadcastStreamProgress` (`backend/src/services/websocket.ts`) attaches the monotonic `sequence` number to `stream_progress` WebSocket payloads.
+- **Verification**: Covered by `backend/src/services/streamProgressBroadcaster.test.ts`.
