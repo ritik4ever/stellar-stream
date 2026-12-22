@@ -216,6 +216,7 @@ hardcoded in the `CircuitBreaker` constructor in `indexer.ts`.
 | `backend/src/services/indexer.gap.test.ts` | Unit tests: gap-fill on restart, cursor persistence, deduplication |
 | `backend/src/services/indexer.backfill.test.ts` | Unit tests: first page at configured start ledger, RPC truncation pagination, delay and failure recovery |
 | `backend/src/services/indexer.replay.test.ts` | Unit tests: replayed event pages, identical event IDs, and process restart between cursor write and row insert |
+| `backend/src/services/indexerMonitor.escalation.test.ts` | End-to-end gap escalation tests: missing ledger at the alert threshold (`blocked`) and RPC recovery before alert (`transient_delay` → `success`) |
 
 ## Validated monitoring thresholds
 
