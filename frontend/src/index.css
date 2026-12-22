@@ -355,6 +355,63 @@ input {
   background: white;
 }
 
+.streams-sort-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.streams-sort-select {
+  min-height: 36px;
+  max-width: 100%;
+  padding: 0.35rem 0.5rem;
+  border: 1.5px solid #d1d5db;
+  border-radius: 8px;
+  background: var(--color-background, #fff);
+  color: inherit;
+  font-size: 0.85rem;
+}
+
+.streams-sort-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.streams-sort-header:hover {
+  text-decoration: underline;
+}
+
+.streams-sort-header:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.streams-sort-header--active {
+  color: #1d4ed8;
+}
+
+.streams-sort-icon {
+  font-size: 0.65rem;
+  line-height: 1;
+  opacity: 0.65;
+}
+
+.streams-sort-header--active .streams-sort-icon {
+  opacity: 1;
+}
+
 .streams-table-spacer td {
   line-height: 0;
 }
@@ -1245,6 +1302,11 @@ td {
   .filter-bar input,
   .filter-bar select,
   .filter-bar .btn-ghost {
+    min-height: 44px;
+  }
+
+  .streams-sort-select,
+  .streams-sort-controls .btn-ghost {
     min-height: 44px;
   }
 

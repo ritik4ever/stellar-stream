@@ -169,6 +169,7 @@ export interface ListStreamsFilters {
   q?: string;
   search?: string;
   sort?: string;
+  order?: "asc" | "desc";
   page?: number;
   limit?: number;
 }
@@ -181,7 +182,7 @@ export interface PaginatedResult<T> {
 }
 
 export async function listStreams(filters?: ListStreamsFilters): Promise<PaginatedResult<Stream>> {
-  if (filters?.sender && !filters.recipient && !filters.status && !filters.asset && !filters.q && !filters.sort && !filters.page) {
+  if (filters?.sender && !filters.recipient && !filters.status && !filters.asset && !filters.q && !filters.sort && !filters.order && !filters.page) {
     try {
       const senderUrl = `${API_BASE}/streams/sender/${encodeURIComponent(filters.sender)}`;
       const senderRes = await fetch(senderUrl);
@@ -209,6 +210,7 @@ export async function listStreams(filters?: ListStreamsFilters): Promise<Paginat
   if (filters?.asset) params.set("asset", filters.asset);
   if (filters?.q) params.set("q", filters.q);
   if (filters?.sort) params.set("sort", filters.sort);
+  if (filters?.order) params.set("order", filters.order);
   if (filters?.page) params.set("page", String(filters.page));
   if (filters?.limit) params.set("limit", String(filters.limit));
 

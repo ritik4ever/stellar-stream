@@ -26,6 +26,29 @@ import {
 import { ListStreamsFilters } from "../services/api";
 import { OpenIssue, Stream } from "../types/stream";
 import { StatsPanel } from "../components/StatsPanel";
+import {
+  DEFAULT_STREAM_SORT,
+  describeStreamSort,
+  parseStreamSort,
+  streamSortKey,
+  toApiSortParams,
+  type StreamSort,
+} from "../utils/streamSort";
+
+function mergeUniqueStreams(existing: Stream[], incoming: Stream[]): Stream[] {
+  const merged = [...existing];
+  const indexById = new Map(merged.map((stream, index) => [stream.id, index]));
+  for (const stream of incoming) {
+    const existingIndex = indexById.get(stream.id);
+    if (existingIndex !== undefined) {
+      merged[existingIndex] = stream;
+    } else {
+      indexById.set(stream.id, merged.length);
+      merged.push(stream);
+    }
+  }
+  return merged;
+}
 
 export interface DashboardPageProps {
   wallet?: FreighterState;
@@ -51,6 +74,7 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
   const [totalUnfilteredCount, setTotalUnfilteredCount] = useState<number>(0);
   const streamRequestId = useRef(0);
   const retryInFlight = useRef(false);
+  const hasLoadedStreamsRef = useRef(false);
   const CREATE_STREAM_SECTION_ID = "create-stream-section";
 
   const scrollToCreateStream = useCallback(() => {
@@ -92,17 +116,56 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
     [streams, totalUnfilteredCount],
   );
 
-  const apiFilters: ListStreamsFilters = useMemo(
-    () => ({
+  const activeSort = useMemo(
+    () =>
+      parseStreamSort(
+        filters.sort || urlFilters.sort,
+        filters.order || urlFilters.order,
+      ),
+    [filters.sort, filters.order, urlFilters.sort, urlFilters.order],
+  );
+
+  const apiFilters: ListStreamsFilters = useMemo(() => {
+    const { sort, order } = toApiSortParams(activeSort);
+    return {
       status: filters.status || urlFilters.status,
       sender: filters.sender || urlFilters.sender,
       recipient: filters.recipient || urlFilters.recipient,
       asset: filters.assetCode || urlFilters.asset,
       q: filters.q.trim() || undefined,
-      sort: filters.sort || urlFilters.sort,
+      sort,
+      order,
       page: filters.page > 1 ? filters.page : (urlFilters.page ?? undefined),
-    }),
-    [urlFilters, filters],
+    };
+  }, [urlFilters, filters, activeSort]);
+
+  const handleSortChange = useCallback(
+    (next: StreamSort) => {
+      if (streamSortKey(next) === streamSortKey(activeSort)) return;
+      // Invalidate any in-flight refresh or next-page request for the previous
+      // sort before the new query is dispatched, so a late response cannot
+      // overwrite the sorted view.
+      streamRequestId.current += 1;
+      setLoadingStreams(true);
+
+      const isDefault = streamSortKey(next) === streamSortKey(DEFAULT_STREAM_SORT);
+      const nextField = isDefault ? "" : next.field;
+      const nextOrder = isDefault ? "" : next.direction;
+      setFilter("sort", nextField);
+      setFilter("order", nextOrder);
+      setFilter("page", 1);
+      setUrlFilters({
+        ...urlFilters,
+        status: filters.status || urlFilters.status,
+        asset: filters.assetCode || urlFilters.asset,
+        sender: filters.sender || urlFilters.sender,
+        recipient: filters.recipient || urlFilters.recipient,
+        sort: nextField,
+        order: isDefault ? undefined : next.direction,
+        page: undefined,
+      });
+    },
+    [activeSort, filters, setFilter, setUrlFilters, urlFilters],
   );
 
   const tableFilters: ListStreamsFilters = useMemo(
@@ -126,14 +189,28 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
       const result = await listStreams({ ...currentFilters, limit: 20 });
       if (requestId !== streamRequestId.current) return;
       setStreams(result.data);
+      hasLoadedStreamsRef.current = true;
       setHasMore(result.page * result.limit < result.total);
       setCurrentPage(result.page);
     } catch (err) {
       if (requestId !== streamRequestId.current) return;
-      const message =
-        err instanceof ApiError
-          ? `Failed loading streams (${err.statusCode}). Check your connection and retry.`
-          : "Failed loading streams. Check your connection and retry.";
+      const statusSuffix =
+        err instanceof ApiError ? ` (${err.statusCode})` : "";
+      let message: string;
+      if (currentFilters.sort) {
+        const sortDescription = describeStreamSort(
+          parseStreamSort(currentFilters.sort, currentFilters.order),
+        );
+        const suggestion = hasLoadedStreamsRef.current
+          ? " Previous results are preserved. Check your connection and retry."
+          : " Check your connection and retry.";
+        message = `Failed loading streams sorted by ${sortDescription}${statusSuffix}.${suggestion}`;
+      } else {
+        message =
+          err instanceof ApiError
+            ? `Failed loading streams (${err.statusCode}). Check your connection and retry.`
+            : "Failed loading streams. Check your connection and retry.";
+      }
       setStreamLoadError(message);
       showToast(message, "error");
     } finally {
@@ -165,7 +242,8 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
       const nextPage = currentPage + 1;
       const result = await listStreams({ ...apiFilters, page: nextPage, limit: 20 });
       if (requestId !== streamRequestId.current) return;
-      setStreams((prev) => [...prev, ...result.data]);
+      setStreams((prev) => mergeUniqueStreams(prev, result.data));
+      hasLoadedStreamsRef.current = true;
       const hasAdditionalStreams =
         result.data.length > 0 && result.page * result.limit < result.total;
       setHasMore(hasAdditionalStreams);
@@ -392,6 +470,8 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
           hasMore={hasMore}
           loadingMore={loadingMore}
           onRefreshStreams={() => refreshStreams(apiFilters)}
+          sort={activeSort}
+          onSortChange={handleSortChange}
         />
       </section>
 

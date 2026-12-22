@@ -8,6 +8,7 @@ export interface StreamFilters {
   assetCode: string;
   q: string;
   sort: string;
+  order: string;
   page: number;
 }
 
@@ -20,6 +21,7 @@ const EMPTY_FILTERS: StreamFilters = {
   assetCode: "",
   q: "",
   sort: "",
+  order: "",
   page: 1,
 };
 
@@ -27,6 +29,7 @@ function getFiltersFromUrl(): StreamFilters {
   const params = new URLSearchParams(window.location.search);
   const rawPage = params.get("page");
   const page = rawPage ? parseInt(rawPage, 10) : 1;
+  const rawOrder = (params.get("order") ?? "").trim().toLowerCase();
   return {
     status: params.get("status") ?? "",
     sender: params.get("sender") ?? "",
@@ -34,6 +37,7 @@ function getFiltersFromUrl(): StreamFilters {
     assetCode: params.get("assetCode") ?? params.get("asset") ?? "",
     q: params.get("q") ?? "",
     sort: params.get("sort") ?? "",
+    order: rawOrder === "asc" || rawOrder === "desc" ? rawOrder : "",
     page: !isNaN(page) && page >= 1 ? page : 1,
   };
 }
@@ -65,6 +69,7 @@ export function useStreamFilter(streams: Stream[]) {
     syncValue("assetCode");
     syncValue("q");
     syncValue("sort");
+    syncValue("order");
     if (filters.page > 1) {
       params.set("page", String(filters.page));
     } else {
@@ -82,9 +87,12 @@ export function useStreamFilter(streams: Stream[]) {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  const setFilter = useCallback((key: FilterKey, value: string) => {
-    setFilters((prev) => ({ ...prev, [key]: value }));
-  }, []);
+  const setFilter = useCallback(
+    <K extends FilterKey>(key: K, value: StreamFilters[K]) => {
+      setFilters((prev) => ({ ...prev, [key]: value }));
+    },
+    [],
+  );
 
   const filteredStreams = useMemo(() => {
     return streams.filter((stream) => {

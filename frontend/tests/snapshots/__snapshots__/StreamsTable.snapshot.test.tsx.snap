@@ -156,8 +156,104 @@ exports[`StreamsTable snapshots > matches snapshot when empty 1`] = `
       Live Streams
     </h2>
     <div
-      style="display: flex; align-items: center; gap: 0.5rem;"
+      style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;"
     >
+      <div
+        class="streams-sort-controls"
+      >
+        <label
+          class="sr-only"
+          for="streams-sort-field"
+        >
+          Sort streams by
+        </label>
+        <select
+          aria-label="Sort streams by"
+          class="streams-sort-select"
+          id="streams-sort-field"
+        >
+          <option
+            value="id"
+          >
+            ID
+          </option>
+          <option
+            value="sender"
+          >
+            Sender
+          </option>
+          <option
+            value="recipient"
+          >
+            Recipient
+          </option>
+          <option
+            value="assetCode"
+          >
+            Asset
+          </option>
+          <option
+            value="durationSeconds"
+          >
+            Duration
+          </option>
+          <option
+            value="ratePerSecond"
+          >
+            Rate / sec
+          </option>
+          <option
+            value="pausedDuration"
+          >
+            Paused
+          </option>
+          <option
+            value="percentComplete"
+          >
+            Progress
+          </option>
+          <option
+            value="vestedAmount"
+          >
+            Vested amount
+          </option>
+          <option
+            value="status"
+          >
+            Status
+          </option>
+          <option
+            value="createdAt"
+          >
+            Created at
+          </option>
+          <option
+            value="startAt"
+          >
+            Start time
+          </option>
+          <option
+            value="totalAmount"
+          >
+            Total amount
+          </option>
+        </select>
+        <button
+          aria-label="Sort direction: ascending. Click to reverse."
+          class="btn-ghost streams-sort-direction"
+          type="button"
+        >
+          ↑ Asc
+        </button>
+      </div>
+      <span
+        aria-atomic="true"
+        aria-live="polite"
+        class="sr-only"
+        data-testid="streams-sort-status"
+      >
+        Sorted by ID, ascending
+      </span>
       <div
         class="column-toggle"
         style="position: relative;"
@@ -203,20 +299,90 @@ exports[`StreamsTable snapshots > matches snapshot when empty 1`] = `
               type="checkbox"
             />
           </th>
-          <th>
-            ID
+          <th
+            aria-sort="ascending"
+          >
+            <button
+              class="streams-sort-header streams-sort-header--active"
+              title="Sort by ID"
+              type="button"
+            >
+              ID
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ▲
+              </span>
+            </button>
           </th>
-          <th>
-            Sender
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Sender"
+              type="button"
+            >
+              Sender
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
-          <th>
-            Recipient
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Recipient"
+              type="button"
+            >
+              Recipient
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
-          <th>
-            Progress
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Progress"
+              type="button"
+            >
+              Progress
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
-          <th>
-            Status
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Status"
+              type="button"
+            >
+              Status
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
           <th>
             Actions
@@ -389,8 +555,104 @@ exports[`StreamsTable snapshots > matches snapshot while loading 1`] = `
       Live Streams
     </h2>
     <div
-      style="display: flex; align-items: center; gap: 0.5rem;"
+      style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;"
     >
+      <div
+        class="streams-sort-controls"
+      >
+        <label
+          class="sr-only"
+          for="streams-sort-field"
+        >
+          Sort streams by
+        </label>
+        <select
+          aria-label="Sort streams by"
+          class="streams-sort-select"
+          id="streams-sort-field"
+        >
+          <option
+            value="id"
+          >
+            ID
+          </option>
+          <option
+            value="sender"
+          >
+            Sender
+          </option>
+          <option
+            value="recipient"
+          >
+            Recipient
+          </option>
+          <option
+            value="assetCode"
+          >
+            Asset
+          </option>
+          <option
+            value="durationSeconds"
+          >
+            Duration
+          </option>
+          <option
+            value="ratePerSecond"
+          >
+            Rate / sec
+          </option>
+          <option
+            value="pausedDuration"
+          >
+            Paused
+          </option>
+          <option
+            value="percentComplete"
+          >
+            Progress
+          </option>
+          <option
+            value="vestedAmount"
+          >
+            Vested amount
+          </option>
+          <option
+            value="status"
+          >
+            Status
+          </option>
+          <option
+            value="createdAt"
+          >
+            Created at
+          </option>
+          <option
+            value="startAt"
+          >
+            Start time
+          </option>
+          <option
+            value="totalAmount"
+          >
+            Total amount
+          </option>
+        </select>
+        <button
+          aria-label="Sort direction: ascending. Click to reverse."
+          class="btn-ghost streams-sort-direction"
+          type="button"
+        >
+          ↑ Asc
+        </button>
+      </div>
+      <span
+        aria-atomic="true"
+        aria-live="polite"
+        class="sr-only"
+        data-testid="streams-sort-status"
+      >
+        Sorted by ID, ascending
+      </span>
       <div
         class="column-toggle"
         style="position: relative;"
@@ -436,20 +698,90 @@ exports[`StreamsTable snapshots > matches snapshot while loading 1`] = `
               type="checkbox"
             />
           </th>
-          <th>
-            ID
+          <th
+            aria-sort="ascending"
+          >
+            <button
+              class="streams-sort-header streams-sort-header--active"
+              title="Sort by ID"
+              type="button"
+            >
+              ID
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ▲
+              </span>
+            </button>
           </th>
-          <th>
-            Sender
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Sender"
+              type="button"
+            >
+              Sender
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
-          <th>
-            Recipient
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Recipient"
+              type="button"
+            >
+              Recipient
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
-          <th>
-            Progress
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Progress"
+              type="button"
+            >
+              Progress
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
-          <th>
-            Status
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Status"
+              type="button"
+            >
+              Status
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
           <th>
             Actions
@@ -898,8 +1230,104 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
       Live Streams
     </h2>
     <div
-      style="display: flex; align-items: center; gap: 0.5rem;"
+      style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;"
     >
+      <div
+        class="streams-sort-controls"
+      >
+        <label
+          class="sr-only"
+          for="streams-sort-field"
+        >
+          Sort streams by
+        </label>
+        <select
+          aria-label="Sort streams by"
+          class="streams-sort-select"
+          id="streams-sort-field"
+        >
+          <option
+            value="id"
+          >
+            ID
+          </option>
+          <option
+            value="sender"
+          >
+            Sender
+          </option>
+          <option
+            value="recipient"
+          >
+            Recipient
+          </option>
+          <option
+            value="assetCode"
+          >
+            Asset
+          </option>
+          <option
+            value="durationSeconds"
+          >
+            Duration
+          </option>
+          <option
+            value="ratePerSecond"
+          >
+            Rate / sec
+          </option>
+          <option
+            value="pausedDuration"
+          >
+            Paused
+          </option>
+          <option
+            value="percentComplete"
+          >
+            Progress
+          </option>
+          <option
+            value="vestedAmount"
+          >
+            Vested amount
+          </option>
+          <option
+            value="status"
+          >
+            Status
+          </option>
+          <option
+            value="createdAt"
+          >
+            Created at
+          </option>
+          <option
+            value="startAt"
+          >
+            Start time
+          </option>
+          <option
+            value="totalAmount"
+          >
+            Total amount
+          </option>
+        </select>
+        <button
+          aria-label="Sort direction: ascending. Click to reverse."
+          class="btn-ghost streams-sort-direction"
+          type="button"
+        >
+          ↑ Asc
+        </button>
+      </div>
+      <span
+        aria-atomic="true"
+        aria-live="polite"
+        class="sr-only"
+        data-testid="streams-sort-status"
+      >
+        Sorted by ID, ascending
+      </span>
       <div
         class="column-toggle"
         style="position: relative;"
@@ -944,20 +1372,90 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
               type="checkbox"
             />
           </th>
-          <th>
-            ID
+          <th
+            aria-sort="ascending"
+          >
+            <button
+              class="streams-sort-header streams-sort-header--active"
+              title="Sort by ID"
+              type="button"
+            >
+              ID
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ▲
+              </span>
+            </button>
           </th>
-          <th>
-            Sender
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Sender"
+              type="button"
+            >
+              Sender
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
-          <th>
-            Recipient
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Recipient"
+              type="button"
+            >
+              Recipient
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
-          <th>
-            Progress
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Progress"
+              type="button"
+            >
+              Progress
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
-          <th>
-            Status
+          <th
+            aria-sort="none"
+          >
+            <button
+              class="streams-sort-header"
+              title="Sort by Status"
+              type="button"
+            >
+              Status
+              <span
+                aria-hidden="true"
+                class="streams-sort-icon"
+              >
+                ↕
+              </span>
+            </button>
           </th>
           <th>
             Actions
@@ -1001,17 +1499,19 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
           >
             <div
               class="copyable-address"
-              style="display: inline-flex; align-items: center; gap: 0.4rem;"
+              style="display: inline-flex; align-items: center; gap: 0.4rem; max-width: 100%; min-width: 0;"
             >
               <span
                 class="truncate-address"
+                style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
                 title="GSENDER1234567890123456789012345678901234567890123456789"
               >
                 GSENDER1...
               </span>
               <button
+                aria-label="Copy address"
                 class="btn-ghost copyable-address__copy"
-                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1;"
+                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1; flex-shrink: 0;"
                 title="Copy address"
                 type="button"
               >
@@ -1024,17 +1524,19 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
           >
             <div
               class="copyable-address"
-              style="display: inline-flex; align-items: center; gap: 0.4rem;"
+              style="display: inline-flex; align-items: center; gap: 0.4rem; max-width: 100%; min-width: 0;"
             >
               <span
                 class="truncate-address"
+                style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
                 title="GRECIPIENT123456789012345678901234567890123456789012345"
               >
                 GRECIPIE...
               </span>
               <button
+                aria-label="Copy address"
                 class="btn-ghost copyable-address__copy"
-                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1;"
+                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1; flex-shrink: 0;"
                 title="Copy address"
                 type="button"
               >
@@ -1143,17 +1645,19 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
           >
             <div
               class="copyable-address"
-              style="display: inline-flex; align-items: center; gap: 0.4rem;"
+              style="display: inline-flex; align-items: center; gap: 0.4rem; max-width: 100%; min-width: 0;"
             >
               <span
                 class="truncate-address"
+                style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
                 title="GSENDER1234567890123456789012345678901234567890123456789"
               >
                 GSENDER1...
               </span>
               <button
+                aria-label="Copy address"
                 class="btn-ghost copyable-address__copy"
-                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1;"
+                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1; flex-shrink: 0;"
                 title="Copy address"
                 type="button"
               >
@@ -1166,17 +1670,19 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
           >
             <div
               class="copyable-address"
-              style="display: inline-flex; align-items: center; gap: 0.4rem;"
+              style="display: inline-flex; align-items: center; gap: 0.4rem; max-width: 100%; min-width: 0;"
             >
               <span
                 class="truncate-address"
+                style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
                 title="GRECIPIENT223456789012345678901234567890123456789012345"
               >
                 GRECIPIE...
               </span>
               <button
+                aria-label="Copy address"
                 class="btn-ghost copyable-address__copy"
-                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1;"
+                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1; flex-shrink: 0;"
                 title="Copy address"
                 type="button"
               >

@@ -7,7 +7,11 @@ import { Stream } from "../types/stream";
 
 const noop = vi.fn().mockResolvedValue(undefined);
 
-function createMockStream(id: string, status: Stream["progress"]["status"] = "active"): Stream {
+function createMockStream(
+  id: string,
+  status: Stream["progress"]["status"] = "active",
+  overrides: Partial<Stream> = {},
+): Stream {
   return {
     id,
     sender: "G_SENDER123456789012345678901234567890123456789012345678901",
@@ -25,7 +29,14 @@ function createMockStream(id: string, status: Stream["progress"]["status"] = "ac
       remainingAmount: 80,
       percentComplete: 20,
     },
+    ...overrides,
   };
+}
+
+function renderedStreamIds(): string[] {
+  return screen
+    .getAllByRole("checkbox", { name: /^Select stream / })
+    .map((checkbox) => checkbox.getAttribute("aria-label")?.replace("Select stream ", ""));
 }
 
 const mockStreams: Stream[] = [createMockStream("1")];
@@ -157,6 +168,188 @@ describe("StreamsTable column visibility", () => {
       "aria-label",
       "Select all streams",
     );
+  });
+});
+
+describe("StreamsTable sorting", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  function streamWithProgress(id: string, percentComplete: number): Stream {
+    const base = createMockStream(id);
+    return {
+      ...base,
+      progress: { ...base.progress, percentComplete },
+    };
+  }
+
+  it("sorts by a column with a deterministic ID tie-breaker and cycles back to default", () => {
+    const streams = [
+      streamWithProgress("stream-b", 50),
+      streamWithProgress("stream-a", 50),
+      streamWithProgress("stream-c", 10),
+    ];
+    render(<StreamsTable {...defaultProps} streams={streams} />);
+
+    expect(renderedStreamIds()).toEqual(["stream-a", "stream-b", "stream-c"]);
+    const progressHeader = screen.getByRole("columnheader", { name: "Progress" });
+    expect(progressHeader).toHaveAttribute("aria-sort", "none");
+
+    fireEvent.click(screen.getByRole("button", { name: "Progress" }));
+    expect(renderedStreamIds()).toEqual(["stream-c", "stream-a", "stream-b"]);
+    expect(progressHeader).toHaveAttribute("aria-sort", "ascending");
+    expect(screen.getByTestId("streams-sort-status")).toHaveTextContent(
+      "Sorted by Progress, ascending",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Progress" }));
+    expect(renderedStreamIds()).toEqual(["stream-a", "stream-b", "stream-c"]);
+    expect(progressHeader).toHaveAttribute("aria-sort", "descending");
+
+    fireEvent.click(screen.getByRole("button", { name: "Progress" }));
+    expect(renderedStreamIds()).toEqual(["stream-a", "stream-b", "stream-c"]);
+    expect(progressHeader).toHaveAttribute("aria-sort", "none");
+    expect(screen.getByRole("columnheader", { name: "ID" })).toHaveAttribute(
+      "aria-sort",
+      "ascending",
+    );
+  });
+
+  it("applies filters.sort and filters.order from the URL state", () => {
+    const streams = [
+      streamWithProgress("stream-a", 10),
+      streamWithProgress("stream-b", 90),
+      streamWithProgress("stream-c", 50),
+    ];
+    render(
+      <StreamsTable
+        {...defaultProps}
+        streams={streams}
+        filters={{ sort: "percentComplete", order: "desc" }}
+      />,
+    );
+
+    expect(renderedStreamIds()).toEqual(["stream-b", "stream-c", "stream-a"]);
+    expect(screen.getByRole("columnheader", { name: "Progress" })).toHaveAttribute(
+      "aria-sort",
+      "descending",
+    );
+  });
+
+  it("falls back to ID ascending when an unsupported sort param is present", () => {
+    const streams = [createMockStream("b"), createMockStream("a")];
+    render(
+      <StreamsTable
+        {...defaultProps}
+        streams={streams}
+        filters={{ sort: "not-a-field", order: "desc" }}
+      />,
+    );
+
+    expect(renderedStreamIds()).toEqual(["a", "b"]);
+    expect(screen.getByRole("columnheader", { name: "ID" })).toHaveAttribute(
+      "aria-sort",
+      "ascending",
+    );
+  });
+
+  it("keeps the selected sort when a refreshed page arrives", () => {
+    const { rerender } = render(
+      <StreamsTable
+        {...defaultProps}
+        streams={[streamWithProgress("stream-a", 10), streamWithProgress("stream-b", 90)]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Progress" }));
+    fireEvent.click(screen.getByRole("button", { name: "Progress" }));
+    expect(renderedStreamIds()).toEqual(["stream-b", "stream-a"]);
+
+    rerender(
+      <StreamsTable
+        {...defaultProps}
+        streams={[
+          streamWithProgress("stream-a", 90),
+          streamWithProgress("stream-b", 10),
+        ]}
+      />,
+    );
+
+    expect(renderedStreamIds()).toEqual(["stream-a", "stream-b"]);
+    expect(screen.getByRole("columnheader", { name: "Progress" })).toHaveAttribute(
+      "aria-sort",
+      "descending",
+    );
+  });
+
+  it("supports changing and resetting sort from the toolbar controls", () => {
+    const onSortChange = vi.fn();
+    render(
+      <StreamsTable
+        {...defaultProps}
+        streams={[createMockStream("a", "completed"), createMockStream("b", "active")]}
+        onSortChange={onSortChange}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Sort streams by"), {
+      target: { value: "status" },
+    });
+    expect(onSortChange).toHaveBeenLastCalledWith({
+      field: "status",
+      direction: "asc",
+    });
+    expect(renderedStreamIds()).toEqual(["b", "a"]);
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Sort direction: ascending/i,
+      }),
+    );
+    expect(onSortChange).toHaveBeenLastCalledWith({
+      field: "status",
+      direction: "desc",
+    });
+    expect(renderedStreamIds()).toEqual(["a", "b"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset sort" }));
+    expect(onSortChange).toHaveBeenLastCalledWith({
+      field: "id",
+      direction: "asc",
+    });
+    expect(screen.queryByRole("button", { name: "Reset sort" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the sort selection visible when a sorted refresh fails and can be retried", () => {
+    const onRetryLoad = vi.fn();
+    render(
+      <StreamsTable
+        {...defaultProps}
+        streams={[streamWithProgress("stream-a", 10), streamWithProgress("stream-b", 90)]}
+        sort={{ field: "percentComplete", direction: "desc" }}
+        onSortChange={vi.fn()}
+        loadError="Failed loading streams sorted by Progress (descending). Check your connection and retry."
+        onRetryLoad={onRetryLoad}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "sorted by Progress (descending)",
+    );
+    expect(screen.getByRole("columnheader", { name: "Progress" })).toHaveAttribute(
+      "aria-sort",
+      "descending",
+    );
+    expect(renderedStreamIds()).toEqual(["stream-b", "stream-a"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetryLoad).toHaveBeenCalledTimes(1);
   });
 });
 
