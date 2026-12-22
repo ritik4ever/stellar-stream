@@ -42,10 +42,13 @@ export interface ClaimResponse {
 
 export class SorobanClaimError extends Error {
   code: string;
-  constructor(message: string, code: string) {
+  /** Transaction hash or local reference when the submission outcome is unknown. */
+  transactionReference?: string;
+  constructor(message: string, code: string, transactionReference?: string) {
     super(message);
     this.name = "SorobanClaimError";
     this.code = code;
+    this.transactionReference = transactionReference;
   }
 }
 
@@ -77,6 +80,38 @@ function normalizeSignedXdr(signed: FreighterSignedTransaction): string {
     );
   }
   return xdr;
+}
+
+function bytesToHex(value: unknown): string | undefined {
+  if (typeof value === "string" && value.length > 0) return value;
+  if (value && typeof value === "object") {
+    const length = (value as { length?: unknown }).length;
+    if (typeof length === "number") {
+      const bytes = value as ArrayLike<number>;
+      let hex = "";
+      for (let i = 0; i < length; i++) {
+        hex += Number(bytes[i]).toString(16).padStart(2, "0");
+      }
+      if (hex) return hex;
+    }
+    if (typeof (value as { toString?: unknown }).toString === "function") {
+      const text = String(value);
+      if (/^[0-9a-fA-F]+$/.test(text)) return text;
+    }
+  }
+  return undefined;
+}
+
+function deriveTransactionReference(transaction: unknown): string | undefined {
+  try {
+    const maybeTransaction = transaction as { hash?: () => unknown };
+    if (typeof maybeTransaction?.hash === "function") {
+      return bytesToHex(maybeTransaction.hash());
+    }
+  } catch {
+    // Fall back to a local reference in useClaimStream.
+  }
+  return undefined;
 }
 
 function toContractI128Amount(amount: number): bigint {
@@ -127,6 +162,12 @@ async function waitForFinalTransactionStatus(
 
     await sleep(TX_POLL_INTERVAL_MS);
   }
+
+  throw new SorobanClaimError(
+    "Claim transaction was submitted but could not be confirmed in time.",
+    "TRANSACTION_STATUS_UNKNOWN",
+    txHash,
+  );
 }
 
 /**
@@ -189,12 +230,24 @@ export async function claimWithFreighter(
     NETWORK_PASSPHRASE,
   );
 
-  const sendResponse = await server.sendTransaction(signedTransaction);
+  const transactionReference = deriveTransactionReference(signedTransaction);
+  let sendResponse: any;
+  try {
+    sendResponse = await server.sendTransaction(signedTransaction);
+  } catch {
+    throw new SorobanClaimError(
+      "Connection lost before the claim transaction was acknowledged. Its status is unknown.",
+      "TRANSACTION_OUTCOME_UNKNOWN",
+      transactionReference,
+    );
+  }
+
   const txHash = (sendResponse as { hash?: string }).hash;
   if (!txHash) {
     throw new SorobanClaimError(
       "Soroban RPC did not return a transaction hash.",
       "MISSING_TRANSACTION_HASH",
+      transactionReference,
     );
   }
 
@@ -203,6 +256,7 @@ export async function claimWithFreighter(
     throw new SorobanClaimError(
       `Soroban claim submission failed: ${sendStatus}`,
       "TRANSACTION_SUBMISSION_FAILED",
+      transactionReference,
     );
   }
 

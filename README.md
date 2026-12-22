@@ -16,6 +16,7 @@ It includes:
 
 This repository is intentionally lightweight and easy to extend.
 For common questions and troubleshooting, see our `FAQ.md`.
+For the offline transaction guard (connection loss after signing and reconnect recovery), see [`docs/offline-transaction-guard.md`](docs/offline-transaction-guard.md).
 For real-world stream use cases and runnable API examples, see [`docs/USE_CASES.md`](docs/USE_CASES.md).
 For production setup and operations, see `DEPLOYMENT.md` and `RUNBOOK.md`.
 For security policy and reporting vulnerabilities, see `SECURITY.md`.

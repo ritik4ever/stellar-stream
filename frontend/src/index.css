@@ -1212,6 +1212,32 @@ td {
   font-weight: 600;
 }
 
+.claim-unknown-banner {
+  margin-bottom: 1rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid #f59e0b;
+  border-left: 4px solid #f59e0b;
+  border-radius: 0.5rem;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.claim-unknown-banner code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  background: #fef3c7;
+  border-radius: 0.25rem;
+  padding: 0.1rem 0.3rem;
+  word-break: break-all;
+}
+
+.btn-claim--unknown {
+  opacity: 0.75;
+  cursor: not-allowed;
+}
+
 .loading-spinner {
   width: 32px;
   height: 32px;

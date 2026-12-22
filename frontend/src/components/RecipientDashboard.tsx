@@ -82,18 +82,21 @@ function ClaimButton({
   const isPending = isThisStream && claimState.status === "pending";
   const isConfirmed = isThisStream && claimState.status === "confirmed";
   const isFailed = isThisStream && claimState.status === "failed";
-  const disabled = !walletConnected || isPending || claimableAmount <= 0;
+  const isUnknown = isThisStream && claimState.status === "unknown";
+  const disabled =
+    !walletConnected || isPending || isUnknown || claimableAmount <= 0;
 
   let label = `Claim ${claimableAmount} ${assetCode}`;
   if (!walletConnected) label = "Connect wallet";
   else if (claimableAmount <= 0) label = "Nothing to claim";
   else if (isPending) label = "Claiming…";
+  else if (isUnknown) label = "Awaiting confirmation";
   else if (isConfirmed) label = "Claimed ✓";
 
   return (
     <button
       type="button"
-      className={`btn-claim${isPending ? " btn-claim--pending" : ""}${isConfirmed ? " btn-claim--confirmed" : ""}${isFailed ? " btn-claim--failed" : ""}`}
+      className={`btn-claim${isPending ? " btn-claim--pending" : ""}${isConfirmed ? " btn-claim--confirmed" : ""}${isFailed ? " btn-claim--failed" : ""}${isUnknown ? " btn-claim--unknown" : ""}`}
       disabled={disabled}
       aria-busy={isPending}
       aria-label={`Claim ${claimableAmount} ${assetCode} from stream ${streamId}`}
@@ -205,7 +208,7 @@ export function RecipientDashboard({ recipientAddress }: RecipientDashboardProps
     setToast({ message, type: "error" });
   }, []);
 
-  const { claimState, claim, isPending } = useClaimStream(
+  const { claimState, claim, isPending, isRecovering } = useClaimStream(
     handleClaimSuccess,
     handleClaimFailure,
   );
@@ -365,6 +368,26 @@ export function RecipientDashboard({ recipientAddress }: RecipientDashboardProps
           actionLabel={toast.actionLabel}
           onDismiss={() => setToast(null)}
         />
+      )}
+
+      {claimState.status === "unknown" && claimState.transactionReference && (
+        <div
+          className="claim-unknown-banner"
+          role="alert"
+          data-testid="claim-unknown-banner"
+        >
+          <strong>
+            {isRecovering
+              ? "Checking claim transaction status…"
+              : "Claim status unknown."}
+          </strong>{" "}
+          Transaction reference{" "}
+          <code data-testid="claim-unknown-reference">
+            {claimState.transactionReference}
+          </code>{" "}
+          was signed before the connection dropped. Duplicate claim actions are
+          disabled until the transaction is confirmed.
+        </div>
       )}
 
       {batchModalOpen && (
@@ -602,12 +625,14 @@ export function RecipientDashboard({ recipientAddress }: RecipientDashboardProps
         )}
 
         {/* Global pending indicator — shown when any claim is in-flight */}
-        {(isPending || isBatchClaiming) && (
+        {(isPending || isBatchClaiming || isRecovering) && (
           <div className="claim-pending-banner" role="status" aria-live="polite">
             <span className="btn-claim__spinner" aria-hidden="true" />
-            {isBatchClaiming && batchState.progress.total > 0
-              ? `Claiming ${batchState.progress.current} of ${batchState.progress.total}…`
-              : "Waiting for on-chain confirmation…"}
+            {isPending
+              ? "Waiting for on-chain confirmation…"
+              : isBatchClaiming && batchState.progress.total > 0
+                ? `Claiming ${batchState.progress.current} of ${batchState.progress.total}…`
+                : "Checking claim transaction status…"}
           </div>
         )}
       </div>
