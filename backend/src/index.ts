@@ -125,6 +125,8 @@ import {
 import { validateEnv } from "./config/validateEnv";
 import { getMetricsHistory } from "./services/metricsHistory";
 import { register } from "./services/metrics";
+import { getCounterSource } from "./services/counterSource";
+import { describeIndexerCounters } from "./services/indexerCounterReport";
 import { initCache } from "./services/cache";
 import { getGlobalStats } from "./services/stats";
 import { logger } from "./logger";
@@ -531,7 +533,9 @@ app.get("/api/metrics", authMiddleware, (_req: Request, res: Response) => {
   try {
     const metrics = getStreamMetrics();
     res.set("Cache-Control", "max-age=60");
-    res.json({ data: metrics });
+    // `counterSource` says where in-process counters live and when they last
+    // restarted from zero (SSB-2026-491). `data` is unchanged.
+    res.json({ data: metrics, counterSource: getCounterSource() });
   } catch (error) {
     logger.error({ err: error }, "Failed to get stream metrics");
     sendApiError(_req, res, 500, "Failed to compute metrics.", {
@@ -2493,15 +2497,19 @@ app.get("/api/open-issues", async (req: Request, res: Response) => {
 app.get(
   "/api/indexer/monitoring",
   authMiddleware,
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
       const signal = getIndexerOutcomeSignal();
+      // Counter source, reset-aware rates and recent counted events by
+      // redacted reference (SSB-2026-491, SSB-2026-495).
+      const counters = await describeIndexerCounters();
       res.set("Cache-Control", "no-store");
       res.json({
         outcome: signal.outcome,
         outcomeCode: signal.outcomeCode,
         detail: signal.detail,
         state: signal.state,
+        counters,
       });
     } catch (error: any) {
       logger.error({ err: error }, "failed to compute indexer monitoring outcome");

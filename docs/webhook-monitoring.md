@@ -113,3 +113,34 @@ Across webhook worker transitions, database transactions, operator recovery work
 - Any non-`2xx` HTTP response, including a temporary `5xx`, and any transport error or timeout count as one failed attempt. The delivery remains pending with the configured backoff until it succeeds or exhausts `max_attempts`, after which it is moved to dead-letter storage. A timeout is ambiguous: the receiver may have processed the request even though this service did not receive its response.
 - Retries of the same queue row send the same `Idempotency-Key` (`stellar-stream-<delivery id>`) and the same request body. Receivers should retain processed keys and return the original success for a repeated key to avoid applying a timed-out request twice. A manually requeued dead letter is a new queue row and therefore has a new key.
 - `attempt` counts failed attempts, not total requests. Delivery rows and their keys are scoped to this service's database.
+
+### Rate limiting: `429` with `Retry-After` (SSB-2026-486)
+
+When the receiver answers `429 Too Many Requests` (or `503`) with a `Retry-After` header, the worker waits at least that long before the next attempt. The header may be delta-seconds (`120`) or an HTTP-date.
+
+| Rule | Behaviour |
+| --- | --- |
+| Which statuses | `Retry-After` is read only on `429` and `503`. On any other status it is ignored. |
+| How long | `max(own backoff, Retry-After)`, clamped to 3600 seconds. `Retry-After` can lengthen the wait, never shorten it, so `Retry-After: 0` cannot cause a tight retry loop. |
+| Unusable header | A missing, negative, non-numeric or past-dated header is ignored and the own backoff (`5s`, `15s`, `60s`, `300s`, `900s`) applies. |
+| Attempt budget | A rate-limited attempt still counts toward `max_attempts`. A receiver that limits forever ends in dead-letter storage like any other failing receiver. |
+| Classification | `429` is `transient_delay` (outcome code `1`), not `blocked`. Other `4xx` responses stay `blocked`. |
+
+What every consumer sees for the same delivery:
+
+| Field | Where | Meaning |
+| --- | --- | --- |
+| delivery ID | `webhook_deliveries.id`, log field `deliveryId` | Unchanged across retries. It is the dedup key. |
+| dedup key | `Idempotency-Key: stellar-stream-<delivery id>` header, log field `idempotencyKey` | Identical on every retry, so the receiver can safely deduplicate. |
+| next attempt | `webhook_deliveries.next_retry_at` (source of truth), log field `nextRetryAt` | When the worker will pick the delivery up again. Nothing sends it earlier. |
+| delay source | log field `delaySource` | `retry_after` when the receiver decided the delay, `backoff` when the own ladder did. |
+| requested wait | log fields `retryAfterSeconds`, `retryAfterClamped` | The parsed header value, and whether it was cut to the 3600 second ceiling. |
+
+The monitoring snapshot (`/api/webhooks/monitoring`, `/metrics`) counts a rate-limited delivery as `scheduledRetries` until `next_retry_at` passes, so `pending == dueNow + scheduledRetries` still holds.
+
+Reproduce without a receiver:
+
+```bash
+cd backend
+npm test -- src/services/webhookBackoff.test.ts src/services/webhookWorker.test.ts
+```

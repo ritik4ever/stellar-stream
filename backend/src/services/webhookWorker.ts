@@ -1,6 +1,6 @@
 import axios from "axios";
 import { getDb } from "./db";
-import { getRetryDelaySeconds } from "./webhook";
+import { planRetry, isRateLimitStatus } from "./webhookBackoff";
 import { getWebhookHeaders } from "./webhookSignature";
 import { validateWebhookUrl } from "./webhookUrl";
 import { logger } from "../logger";
@@ -98,6 +98,9 @@ export const processWebhookQueue = async () => {
 
       let success = false;
       let errorMsg = null;
+      // Set only when the receiver answered; drives Retry-After handling (SSB-2026-486).
+      let failureStatus: number | undefined;
+      let retryAfterHeader: unknown;
 
       try {
         const body = {
@@ -136,6 +139,10 @@ export const processWebhookQueue = async () => {
           );
         } else {
           errorMsg = `HTTP ${response.status}`;
+          failureStatus = response.status;
+          retryAfterHeader = isRateLimitStatus(response.status) ? response.headers?.["retry-after"] : undefined;
+          // 5xx and 429 are the receiver asking us to slow down, not a permanent refusal.
+          const transientStatus = (response.status >= 500 && response.status < 600) || response.status === 429;
           logger.warn(
             {
               event,
@@ -144,12 +151,14 @@ export const processWebhookQueue = async () => {
               statusCode: response.status,
               attempt: attempt + 1,
               latencyMs,
-              outcome: response.status >= 500 && response.status < 600 ? "transient_delay" : "blocked",
-              outcomeCode: response.status >= 500 && response.status < 600 ? 1 : 2,
+              outcome: transientStatus ? "transient_delay" : "blocked",
+              outcomeCode: transientStatus ? 1 : 2,
               isNormalEmpty: false,
-              detail: response.status >= 500 && response.status < 600
-                ? "Temporary 5xx response from the webhook endpoint; retry scheduled."
-                : `Webhook endpoint returned HTTP ${response.status}; retry scheduled if attempts remain.`,
+              detail: response.status === 429
+                ? "Webhook endpoint is rate limiting deliveries (HTTP 429); retry scheduled, honouring Retry-After when present."
+                : transientStatus
+                  ? "Temporary 5xx response from the webhook endpoint; retry scheduled."
+                  : `Webhook endpoint returned HTTP ${response.status}; retry scheduled if attempts remain.`,
             },
             "webhook delivery attempt failed",
           );
@@ -282,15 +291,27 @@ export const processWebhookQueue = async () => {
             );
           }
         } else {
-          // Use configured retry delays: 5s, 15s, 60s, 300s, 900s
-          const delaySeconds = getRetryDelaySeconds(newAttempt - 1);
-          const nextRetry = updateNow + delaySeconds;
+          // Own backoff ladder (5s, 15s, 60s, 300s, 900s), lengthened by a receiver's
+          // Retry-After on 429/503. See webhookBackoff.ts for the contract.
+          const plan = planRetry(newAttempt, failureStatus, retryAfterHeader, Date.now());
+          const delaySeconds = plan.delaySeconds;
+          const nextRetry = Math.max(plan.nextAttemptAt, updateNow + delaySeconds);
 
           db.prepare(
             `UPDATE webhook_deliveries SET attempt = ?, last_attempt_at = ?, next_retry_at = ?, error_message = ? WHERE id = ?`
           ).run(newAttempt, updateNow, nextRetry, errorMsg, id);
           logger.info(
-            { deliveryId: id, event, attempt: newAttempt, delaySeconds, nextRetryAt: new Date(nextRetry * 1000).toISOString() },
+            {
+              deliveryId: id,
+              idempotencyKey: `stellar-stream-${id}`,
+              event,
+              attempt: newAttempt,
+              delaySeconds,
+              delaySource: plan.delaySource,
+              retryAfterSeconds: plan.retryAfterSeconds,
+              retryAfterClamped: plan.clamped,
+              nextRetryAt: new Date(nextRetry * 1000).toISOString(),
+            },
             "webhook delivery scheduled for retry",
           );
         }

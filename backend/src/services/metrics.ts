@@ -1,6 +1,29 @@
 import { Counter, Gauge, Registry } from "prom-client";
+import { processCounterSource } from "./counterSource";
 
 export const register = new Registry();
+
+/**
+ * Where the counters below live (SSB-2026-491). They are held in process
+ * memory and start again from zero on every restart; nothing is persisted.
+ * `counters_started_at_seconds` moving forward is therefore the signal that
+ * every counter reset, and `counter_source_info` carries the per-process
+ * instance id that the JSON monitoring output also reports.
+ */
+export const countersStartedAtSeconds = new Gauge({
+  name: "counters_started_at_seconds",
+  help: "Unix time the in-memory counters last started from zero; a later value than before means the process restarted and every counter reset",
+  registers: [register],
+});
+countersStartedAtSeconds.set(processCounterSource.describe().startedAtSeconds);
+
+export const counterSourceInfo = new Gauge({
+  name: "counter_source_info",
+  help: "Always 1. Labels name the counter source (process_memory) and the per-process instance id",
+  labelNames: ["source", "instance"],
+  registers: [register],
+});
+counterSourceInfo.set({ source: "process_memory", instance: processCounterSource.instanceId }, 1);
 
 export const eventsIndexedTotal = new Counter({
   name: "events_indexed_total",
