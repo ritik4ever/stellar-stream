@@ -112,8 +112,9 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
       recipient: filters.recipient,
       asset: filters.assetCode,
       q: filters.q,
+      sort: filters.sort || urlFilters.sort,
     }),
-    [filters],
+    [filters, urlFilters.sort],
   );
 
   async function refreshStreams(currentFilters: ListStreamsFilters): Promise<void> {
@@ -379,6 +380,7 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
             setFilter("recipient", next.recipient ?? defaultStreamFilters.recipient);
             setFilter("assetCode", next.asset ?? defaultStreamFilters.assetCode);
             setFilter("q", next.q ?? defaultStreamFilters.q);
+            setFilter("sort", next.sort ?? defaultStreamFilters.sort);
           }}
           setUrlFilters={setUrlFilters}
           onCancel={handleCancel}
