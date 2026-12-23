@@ -129,3 +129,53 @@ npx vitest run src/services/streamStore.progress.test.ts src/services/streamProg
 ```
 
 All boundary cases (before start, at start, at end, paused, canceled, clock regression, secret redaction, and metric updates) are validated.
+
+---
+
+## Progress broadcast ordering (SSB-2026-474)
+
+`stream_progress` WebSocket messages (from `streamProgressBroadcaster.ts`
+through `broadcastStreamProgress` in `websocket.ts`) carry ordering and outcome
+fields, so a client can tell a pending value from a committed one and can
+reject a stale update replayed after a reconnect.
+
+| Field | Meaning |
+| --- | --- |
+| `epoch` | Server process identifier. Changes on every restart; `seq` is only comparable within one epoch. |
+| `seq` | Per-stream sequence number, +1 per broadcast within the epoch. |
+| `progressRef` | Redacted reference (`prg_` + 16 hex). Contains no stream id, amount or address; quote it in logs, alerts and support requests. Server logs about a delivery or replay carry the same reference. |
+| `outcome` | `pending` for `scheduled`/`active` streams (a live projection that keeps moving); `committed` for `paused`/`completed`/`canceled` streams (frozen by persisted state). |
+| `status` | Stream status the value was computed for. |
+| `replay` | `true` only on the copy sent when a client (re)subscribes. |
+
+### Ordering rule for clients
+
+Keep the last applied `{ epoch, seq }` per stream and apply an incoming update
+only when `classifyProgressUpdate(last, incoming)` returns `fresh`:
+
+- a different epoch → `fresh` (the server restarted);
+- the same epoch and a higher `seq` → `fresh`;
+- the same `seq` → `duplicate`; a lower `seq` → `stale` (drop it).
+
+### Reconnect
+
+A reconnecting client subscribes with what it last applied:
+
+```json
+{ "type": "subscribe", "streamId": "42", "lastEpoch": "a1b2c3d4", "lastSeq": 17 }
+```
+
+The ack reports the server's latest update by reference:
+
+```json
+{ "type": "subscribed", "streamId": "42", "epoch": "a1b2c3d4", "latestSeq": 18, "latestProgressRef": "prg_…", "replay": true }
+```
+
+The server replays its latest update (with `replay: true`) only when it is
+`fresh` for that client. When the client already has it, or reports a newer
+`seq` in the same epoch, `replay` is `false`, nothing is resent, and a debug log
+records the skipped replay by `progressRef`. Without `lastEpoch`/`lastSeq` the
+latest update is always replayed, so a new subscriber sees the current value,
+including a committed final state, without waiting for the next cycle.
+
+Tests: `backend/src/services/websocket.progressOrdering.test.ts`.

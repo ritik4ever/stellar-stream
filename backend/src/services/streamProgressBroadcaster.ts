@@ -17,7 +17,7 @@ async function runBroadcastCycle(): Promise<void> {
 
     for (const stream of streams) {
       const progress = calculateProgress(stream, now);
-      broadcastStreamProgress(stream.id, progress.vestedAmount, progress.percentComplete);
+      broadcastStreamProgress(stream.id, progress.vestedAmount, progress.percentComplete, progress.status);
     }
 
     if (streams.length > 0) {
