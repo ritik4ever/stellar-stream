@@ -1,11 +1,18 @@
 import { listStreams, calculateProgress, nowInSeconds } from "./streamStore";
 import { broadcastStreamProgress } from "./websocket";
+import { createProgressOrderTracker } from "./streamProgressOrder";
 import { logger } from "../logger";
 
 let broadcasterInterval: NodeJS.Timeout | null = null;
 let broadcasterInFlight = false;
+const progressOrder = createProgressOrderTracker();
 
-async function runBroadcastCycle(): Promise<void> {
+/** Test helper: clears per-stream broadcast ordering state. */
+export function resetStreamProgressBroadcasterState(): void {
+  progressOrder.clear();
+}
+
+export async function runBroadcastCycle(): Promise<void> {
   if (broadcasterInFlight) {
     return;
   }
@@ -14,10 +21,28 @@ async function runBroadcastCycle(): Promise<void> {
   try {
     const streams = listStreams(false); // Only broadcast active streams
     const now = nowInSeconds();
+    const timestamp = now * 1000;
 
     for (const stream of streams) {
       const progress = calculateProgress(stream, now);
-      broadcastStreamProgress(stream.id, progress.vestedAmount, progress.percentComplete);
+      const ordered = progressOrder.consider(stream.id, {
+        timestamp,
+        vestedAmount: progress.vestedAmount,
+        percentComplete: progress.percentComplete,
+      });
+      if (!ordered) {
+        logger.debug(
+          { streamId: stream.id, timestamp },
+          "skipped stale or duplicate stream progress broadcast",
+        );
+        continue;
+      }
+      broadcastStreamProgress(
+        stream.id,
+        progress.vestedAmount,
+        progress.percentComplete,
+        { timestamp: ordered.timestamp },
+      );
     }
 
     if (streams.length > 0) {

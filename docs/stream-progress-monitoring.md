@@ -39,6 +39,17 @@ $A_{vested} + A_{remaining} = A_{total}$
 
 ---
 
+## 1.2 Broadcast Ordering Invariants (SSB-2026-473)
+
+WebSocket `stream_progress` broadcasts preserve monotonic progress per stream:
+
+1. **Ordering key**: Each accepted update carries the progress evaluation `timestamp` (milliseconds, derived from the calculation time when broadcast by the broadcaster) plus a per-stream monotonic `sequence` starting at `1`.
+2. **Same-timestamp updates**: Updates with equal timestamps are accepted in order when `vestedAmount` / `percentComplete` advance, and receive increasing sequence numbers.
+3. **Stale replays and regressions**: Updates with an older timestamp, lower `vestedAmount` / `percentComplete`, or an identical timestamp and progress are dropped by both the broadcaster and the WebSocket send path. This includes updates replayed for a reconnecting client, so the last visible progress never moves backwards.
+4. **Consistency with persisted state**: The broadcast path never persists progress; the database remains the source of truth. Dropped stale/duplicate updates emit no frame (debug log only), and clients needing a full resync should read stream state from the REST API.
+
+---
+
 ## 2. Distinguishing Normal Empty Case from Clock Regression Failure
 
 Before stream start (`at < stream.startAt`), zero vested amount and zero percentage complete is expected and healthy. Operators and automated alerting systems must distinguish this normal empty case from clock regression failures:
@@ -125,7 +136,7 @@ Run unit and boundary regression tests:
 
 ```bash
 cd backend
-npx vitest run src/services/streamStore.progress.test.ts src/services/streamProgressOutcome.test.ts
+npx vitest run src/services/streamStore.progress.test.ts src/services/streamProgressOutcome.test.ts src/services/streamProgressOrder.test.ts src/services/streamProgressBroadcaster.test.ts src/services/websocket.isolation.test.ts
 ```
 
 All boundary cases (before start, at start, at end, paused, canceled, clock regression, secret redaction, and metric updates) are validated.
