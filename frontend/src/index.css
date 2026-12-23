@@ -2344,6 +2344,89 @@ input {
   }
 }
 
+/* ── Streams table sort column (SSB-2026-339 / #1575) ──────────────────────
+ *
+ * Visual indicator for the active sort column so users know the table is
+ * ordered by Start time.  The aria-sort attribute is the accessible signal;
+ * the CSS below adds a visible accent so the active column is identifiable
+ * at high text zoom without relying on colour alone.
+ */
 
+th.streams-table-sort-col {
+  white-space: nowrap;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
 
+th[aria-sort="ascending"],
+th[aria-sort="descending"] {
+  text-decoration: underline dotted 1px;
+  text-underline-offset: 3px;
+}
 
+/* ── 320 px / 200 % text-zoom: keep toolbar, sort indicator, and selected
+ *    row visible and operable without clipping (SSB-2026-339 / #1575) ──── */
+
+@media (max-width: 320px) {
+  /* Toolbar: stack vertically so controls aren't clipped */
+  .streams-table-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+  }
+
+  .streams-table-toolbar h2 {
+    order: -1;
+    font-size: 1rem;
+    margin: 0;
+  }
+
+  .streams-table-toolbar .column-toggle,
+  .streams-table-toolbar a.btn-ghost {
+    width: 100%;
+  }
+
+  .streams-table-toolbar a.btn-ghost {
+    justify-content: center;
+  }
+
+  /* mobile-select-all: full width so the label text isn't truncated */
+  .mobile-select-all {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  /* Selected-row accent: visible without colour alone at high text zoom.
+   * The inner checkbox and action buttons already have min-height: 44px so
+   * they remain tappable; we only need to ensure the highlight strip is
+   * sufficient width on the narrowest supported viewport. */
+  .streams-table-scroll tbody > tr[aria-selected="true"] {
+    outline: 2px solid var(--color-primary, #0ea5a5);
+    outline-offset: -2px;
+  }
+
+  /* Bulk-action bar: stack at 320px so the cancel button is full-width */
+  .bulk-action-bar__content {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+  }
+
+  .bulk-action-bar__button {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* Selected-row highlight at all widths — subtle background tint */
+.streams-table-scroll tbody > tr[aria-selected="true"] {
+  background: color-mix(in srgb, var(--color-primary, #0ea5a5) 8%, transparent);
+}
+
+/* At 768px breakpoint the rows are cards; keep the selected outline visible */
+@media (max-width: 768px) {
+  .streams-table-scroll tbody > tr[aria-selected="true"]:not(.streams-table-spacer) {
+    outline: 2px solid var(--color-primary, #0ea5a5);
+    outline-offset: -2px;
+  }
+}

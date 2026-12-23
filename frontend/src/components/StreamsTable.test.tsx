@@ -233,7 +233,10 @@ describe("StreamsTable infinite scroll", () => {
         loadingMore={true}
       />,
     );
-    expect(screen.getByRole("status")).toHaveTextContent(/Loading more streams/i);
+    const statuses = screen.getAllByRole("status");
+    const loadMoreStatus = statuses.find((el) => /Loading more streams/i.test(el.textContent ?? ""));
+    expect(loadMoreStatus).toBeTruthy();
+    expect(loadMoreStatus).toHaveTextContent(/Loading more streams/i);
   });
 
   it("shows end of results message when hasMore is false", () => {
@@ -244,7 +247,10 @@ describe("StreamsTable infinite scroll", () => {
         hasMore={false}
       />,
     );
-    expect(screen.getByRole("status")).toHaveTextContent(/End of results/i);
+    const statuses = screen.getAllByRole("status");
+    const endStatus = statuses.find((el) => /End of results/i.test(el.textContent ?? ""));
+    expect(endStatus).toBeTruthy();
+    expect(endStatus).toHaveTextContent(/End of results/i);
   });
 
   it("supports loading and retrying more streams from the keyboard with a polite status", async () => {
@@ -268,7 +274,12 @@ describe("StreamsTable infinite scroll", () => {
         loadMoreError="Failed loading more streams. Check your connection and retry."
       />,
     );
-    expect(screen.getByRole("status")).toHaveTextContent("Failed loading more streams");
+    const statuses = screen.getAllByRole("status");
+    const errorStatus = statuses.find((el) =>
+      /Failed loading more streams/i.test(el.textContent ?? ""),
+    );
+    expect(errorStatus).toBeTruthy();
+    expect(errorStatus).toHaveTextContent("Failed loading more streams");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
     const retryButton = screen.getByRole("button", { name: "Retry loading streams" });
@@ -366,27 +377,103 @@ describe("StreamsTable WebSocket progress updates", () => {
     vi.unstubAllEnvs();
   });
 
-  it("shows disconnected banner when WebSocket is not connected", () => {
+  it("hides disconnected banner when no WebSocket URL is configured", () => {
+    // VITE_WS_URL is stubbed to "" in beforeEach, so hasWebSocketUrl is false
+    // and the banner should not be rendered
     render(<StreamsTable {...defaultProps} />);
+    expect(screen.queryByText(/Live updates paused/i)).not.toBeInTheDocument();
+  });
+
+  it("shows disconnected banner when a WebSocket URL is configured but not yet connected", () => {
+    vi.stubEnv("VITE_WS_URL", "ws://localhost:4000");
+    render(<StreamsTable {...defaultProps} />);
+    // The WebSocket won't reach OPEN state in JSDOM so readyState stays at CONNECTING
+    // which is not 1 (OPEN), so the disconnected banner should appear
     expect(screen.getByText(/Live updates paused/i)).toBeInTheDocument();
   });
 
-  it("updates progress bar when WebSocket message received", () => {
+  it("renders progress display for each stream row", () => {
     const streams = [
       createMockStream("1", "active"),
       createMockStream("2", "active"),
     ];
-    
+
     render(<StreamsTable {...defaultProps} streams={streams} />);
-    
-    // Initial progress for stream 1
-    const initialProgress = screen.getByText("20%");
-    expect(initialProgress).toBeInTheDocument();
-    
-    // Full integration testing would require:
-    // 1. Mocking useWebSocket hook to capture onMessage callback
-    // 2. Simulating a stream_progress message with { streamId: "1", progress: { percentComplete: 50 } }
-    // 3. Asserting the progress bar for stream 1 updates to "50%"
-    // The component structure is in place to handle this via streamProgressUpdates Map
+
+    // Both streams have percentComplete: 20, displayed as "20.00%"
+    const progressCells = screen.getAllByText("20.00%");
+    expect(progressCells).toHaveLength(2);
+  });
+});
+
+describe("StreamsTable sort stability", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("renders Start column header with aria-sort ascending", () => {
+    render(<StreamsTable {...defaultProps} />);
+    const startHeader = screen.getByRole("columnheader", { name: /Start/i });
+    expect(startHeader).toBeInTheDocument();
+    expect(startHeader).toHaveAttribute("aria-sort", "ascending");
+  });
+
+  it("sorts two streams with equal startAt by id as tiebreaker", () => {
+    const sharedStartAt = 1670000000;
+    const streamA: Stream = {
+      ...createMockStream("b-stream"),
+      startAt: sharedStartAt,
+    };
+    const streamB: Stream = {
+      ...createMockStream("a-stream"),
+      startAt: sharedStartAt,
+    };
+    // Passed in reverse order: b first, then a
+    render(<StreamsTable {...defaultProps} streams={[streamA, streamB]} />);
+
+    const idButtons = screen.getAllByRole("button", { name: /▼/ });
+    const idTexts = idButtons.map((btn) => btn.textContent?.trim() ?? "");
+    // a-stream should appear before b-stream (lexicographic tiebreaker)
+    const aIndex = idTexts.findIndex((t) => t.includes("a-stream"));
+    const bIndex = idTexts.findIndex((t) => t.includes("b-stream"));
+    expect(aIndex).toBeLessThan(bIndex);
+  });
+
+  it("sorts streams with an earlier startAt before a later one", () => {
+    const early: Stream = { ...createMockStream("early"), startAt: 1_000_000 };
+    const late: Stream = { ...createMockStream("late"), startAt: 2_000_000 };
+    // Passed late-first
+    render(<StreamsTable {...defaultProps} streams={[late, early]} />);
+
+    const idButtons = screen.getAllByRole("button", { name: /▼/ });
+    const idTexts = idButtons.map((btn) => btn.textContent?.trim() ?? "");
+    const earlyIndex = idTexts.findIndex((t) => t.includes("early"));
+    const lateIndex = idTexts.findIndex((t) => t.includes("late"));
+    expect(earlyIndex).toBeLessThan(lateIndex);
+  });
+
+  it("renders selected rows with aria-selected attribute", () => {
+    render(<StreamsTable {...defaultProps} />);
+
+    // Select the stream
+    const checkbox = screen.getByRole("checkbox", { name: "Select stream 1" });
+    fireEvent.click(checkbox);
+
+    // The row should have aria-selected
+    const row = checkbox.closest("tr");
+    expect(row).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("displays the Start cell content in each stream row", () => {
+    render(<StreamsTable {...defaultProps} />);
+    // stream.startAt = 1670000000; formatTimestamp renders a locale date string
+    const startCell = screen.getByRole("cell", { name: /2022/i });
+    expect(startCell).toBeInTheDocument();
+    expect(startCell).toHaveAttribute("data-label", "Start");
   });
 });
