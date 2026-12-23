@@ -4,10 +4,20 @@ import type { ListStreamsFilters, PaginatedResult } from '../services/api';
 import type { Stream } from '../types/stream';
 import { DashboardPage } from './DashboardPage';
 
-const { listStreamsMock, showToastMock, cancelStreamMock } = vi.hoisted(() => ({
+const { listStreamsMock, showToastMock, cancelStreamMock, wsState } = vi.hoisted(() => ({
   listStreamsMock: vi.fn(),
   showToastMock: vi.fn(),
   cancelStreamMock: vi.fn(),
+  wsState: {
+    lastMessage: null as {
+      type?: string;
+      streamId?: string;
+      vestedAmount?: number;
+      percentComplete?: number;
+      timestamp?: number;
+      sequence?: number;
+    } | null,
+  },
 }));
 
 vi.mock('../services/api', async (importOriginal) => {
@@ -46,7 +56,7 @@ vi.mock('../hooks/useToast', () => ({
 }));
 
 vi.mock('../hooks/useWebSocket', () => ({
-  useWebSocket: () => ({ readyState: 0, lastMessage: null }),
+  useWebSocket: () => ({ readyState: 1, lastMessage: wsState.lastMessage }),
 }));
 
 vi.mock('../components/CreateStreamForm', () => ({
@@ -122,6 +132,9 @@ vi.mock('../components/StreamsTable', async () => {
         {streams.map((stream) => (
           <div key={stream.id}>
             {stream.id}
+            <span data-testid={`progress-${stream.id}`}>
+              {stream.progress.percentComplete}%
+            </span>
             <button type="button" onClick={() => void onCancel?.(stream.id)}>
               Cancel stream {stream.id}
             </button>
@@ -175,8 +188,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function renderDashboard() {
-  return render(
+function dashboardElement() {
+  return (
     <DashboardPage
       wallet={{
         installed: false,
@@ -188,8 +201,12 @@ function renderDashboard() {
         disconnect: vi.fn(),
         signAction: vi.fn(),
       }}
-    />,
+    />
   );
+}
+
+function renderDashboard() {
+  return render(dashboardElement());
 }
 
 describe('Dashboard stream search recovery', () => {
@@ -197,6 +214,7 @@ describe('Dashboard stream search recovery', () => {
     listStreamsMock.mockReset();
     listStreamsMock.mockResolvedValue(result([]));
     cancelStreamMock.mockReset().mockResolvedValue(undefined);
+    wsState.lastMessage = null;
     window.history.replaceState(null, '', '/');
   });
 
@@ -350,5 +368,64 @@ describe('Dashboard stream search recovery', () => {
     ).not.toBeInTheDocument();
     expect(screen.getByText('stream-1')).toBeInTheDocument();
     expect(pageAttempts).toBe(2);
+  });
+
+  it('applies stream_progress updates monotonically and breaks timestamp ties by sequence', async () => {
+    listStreamsMock.mockResolvedValue(result(['live-stream'], 1));
+    const view = renderDashboard();
+
+    await waitFor(() =>
+      expect(screen.getByTestId('progress-live-stream')).toHaveTextContent('10%'),
+    );
+
+    wsState.lastMessage = {
+      type: 'stream_progress',
+      streamId: 'live-stream',
+      vestedAmount: 20,
+      percentComplete: 20,
+      timestamp: 1_000,
+      sequence: 1,
+    };
+    view.rerender(dashboardElement());
+    await waitFor(() =>
+      expect(screen.getByTestId('progress-live-stream')).toHaveTextContent('20%'),
+    );
+
+    // Same timestamp: sequence 3 must supersede sequence 1.
+    wsState.lastMessage = {
+      type: 'stream_progress',
+      streamId: 'live-stream',
+      vestedAmount: 30,
+      percentComplete: 30,
+      timestamp: 1_000,
+      sequence: 3,
+    };
+    view.rerender(dashboardElement());
+    await waitFor(() =>
+      expect(screen.getByTestId('progress-live-stream')).toHaveTextContent('30%'),
+    );
+
+    // Older timestamp and same-timestamp lower sequence are both ignored.
+    wsState.lastMessage = {
+      type: 'stream_progress',
+      streamId: 'live-stream',
+      vestedAmount: 5,
+      percentComplete: 5,
+      timestamp: 999,
+      sequence: 4,
+    };
+    view.rerender(dashboardElement());
+    expect(screen.getByTestId('progress-live-stream')).toHaveTextContent('30%');
+
+    wsState.lastMessage = {
+      type: 'stream_progress',
+      streamId: 'live-stream',
+      vestedAmount: 25,
+      percentComplete: 25,
+      timestamp: 1_000,
+      sequence: 2,
+    };
+    view.rerender(dashboardElement());
+    expect(screen.getByTestId('progress-live-stream')).toHaveTextContent('30%');
   });
 });
