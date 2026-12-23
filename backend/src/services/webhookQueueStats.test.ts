@@ -23,6 +23,7 @@ import { processWebhookQueue } from "./webhookWorker";
 import {
   evaluateWebhookMonitoring,
   getWebhookQueueStats,
+  redactDeliveryRef,
 } from "./webhookQueueStats";
 
 vi.mock("axios");
@@ -100,7 +101,30 @@ describe("webhook monitoring smoke check", () => {
     // A burst larger than the worker's per-round batch (10) must still drain.
     expect(rounds).toBeGreaterThan(1);
     expect(verdict.pass).toBe(true);
+    expect(verdict.outcome).toBe("committed");
+    expect(verdict.reference).toBeNull();
     expect(verdict.stats.delivered).toBe(BURST_SIZE);
+  });
+
+  it("surfaces a pending snapshot outcome with a redacted delivery reference", async () => {
+    (axios.post as any).mockRejectedValue(new Error("ECONNREFUSED"));
+    queueDelivery({ maxAttempts: 2 });
+
+    const pendingRow = getDb().prepare("SELECT id FROM webhook_deliveries").get() as { id: number };
+    const before = evaluateWebhookMonitoring({ pending: 1, dueNow: 1 });
+    expect(before.outcome).toBe("pending");
+    expect(before.reference).toMatch(/^wh_[0-9a-f]{12}$/);
+    expect(before.reference).toBe(redactDeliveryRef(pendingRow.id));
+
+    await processWebhookQueue();
+    const retrying = evaluateWebhookMonitoring({ pending: 1, scheduledRetries: 1 });
+    expect(retrying.outcome).toBe("pending");
+    expect(retrying.reference).toBe(before.reference);
+
+    // The reference is one-way: no raw row id, stream id, event name or payload leaks.
+    expect(retrying.reference).not.toContain("s1");
+    expect(retrying.reference).not.toContain("event.created");
+    expect(retrying.reference).not.toContain("{}");
   });
 
   it("schedules retries and then blocks a delivery whose destination stays unavailable", async () => {
@@ -130,11 +154,14 @@ describe("webhook monitoring smoke check", () => {
       deadLetters: 1,
     });
     expect(verdict.pass).toBe(true);
+    expect(verdict.outcome).toBe("committed");
+    expect(verdict.reference).toMatch(/^wh_[0-9a-f]{12}$/);
     expect(verdict.stats.deadLetters).toBe(1);
 
     const dead = db.prepare("SELECT * FROM webhook_dead_letters").get() as any;
     expect(dead.last_error).toBe("ECONNREFUSED");
     expect(dead.url).toBe(DESTINATION);
+    expect(verdict.reference).toBe(redactDeliveryRef(dead.id));
   });
 
   it("fails the verdict when observed counts do not match the expectation", async () => {
@@ -154,6 +181,8 @@ describe("webhook monitoring smoke check", () => {
     const verdict = evaluateWebhookMonitoring();
 
     expect(verdict.pass).toBe(true);
+    expect(verdict.outcome).toBe("committed");
+    expect(verdict.reference).toBeNull();
     expect(verdict.checks).toHaveLength(2);
     expect(verdict.stats.total).toBe(0);
   });

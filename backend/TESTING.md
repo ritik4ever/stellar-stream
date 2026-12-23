@@ -231,7 +231,10 @@ webhook monitoring workflow. It drives the real queue worker against a real
 SQLite database (`axios` is mocked, so nothing touches the network) and then
 asserts the pending, retry and dead-letter counts through
 `evaluateWebhookMonitoring()`, which returns an explicit pass/fail verdict
-instead of a bare number.
+instead of a bare number. The verdict also reports the snapshot `outcome`
+(`pending` while any delivery is in flight, `committed` once all are terminal)
+and a redacted `reference` (`wh_<12 hex>`) for the unresolved or dead-lettered
+delivery when one exists.
 
 ```bash
 cd backend
