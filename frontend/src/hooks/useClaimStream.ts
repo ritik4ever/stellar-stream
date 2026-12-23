@@ -23,6 +23,23 @@ export interface ClaimInput {
   assetCode?: string;
 }
 
+/**
+ * Per-stream stale state.  After a confirmed on-chain claim, the backend
+ * indexer may take a few seconds to reflect the updated vested/remaining
+ * amounts.  This flag tells the UI to show a "data is refreshing" indicator
+ * on the VestingBar rather than showing the old (pre-claim) percent as
+ * accurate current data.
+ *
+ * `isStale` is set to true immediately after a successful claim and cleared
+ * once `markFresh` is called — typically by the parent after a successful
+ * re-fetch of stream data.
+ */
+export interface StaleState {
+  /** Stream ID whose progress data is currently stale, or null. */
+  streamId: string | null;
+  isStale: boolean;
+}
+
 // ── Hook ───────────────────────────────────────────────────────────────────
 
 /**
@@ -30,15 +47,23 @@ export interface ClaimInput {
  *
  * Usage:
  * ```tsx
- * const { claimState, claim, isPending } = useClaimStream(onSuccess, onFailure);
+ * const { claimState, claim, isPending, staleState, markFresh } =
+ *   useClaimStream(onSuccess, onFailure);
  *
- * <button disabled={claimState.status === "pending"} onClick={() => claim({ streamId, recipientAddress, amount })}>
- *   Claim
- * </button>
+ * <VestingBar
+ *   percentComplete={stream.progress.percentComplete}
+ *   isStale={staleState.isStale && staleState.streamId === stream.id}
+ *   onRefresh={() => { refreshStream(stream.id); markFresh(stream.id); }}
+ * />
  * ```
  *
- * Only one claim can be in-flight at a time. Concurrent claims are rejected
+ * Only one claim can be in-flight at a time.  Concurrent claims are rejected
  * until the current one resolves.
+ *
+ * The `staleState` is set immediately after a successful on-chain claim so
+ * the VestingBar can show a "catching up" indicator while the backend indexer
+ * processes the transaction.  Call `markFresh(streamId)` once the stream data
+ * has been re-fetched to clear the indicator.
  */
 export function useClaimStream(
   onSuccess: (streamId: string, result: ClaimResult, history: StreamEvent[]) => void | Promise<void>,
@@ -50,8 +75,23 @@ export function useClaimStream(
     error: null,
   });
 
+  const [staleState, setStaleState] = useState<StaleState>({
+    streamId: null,
+    isStale: false,
+  });
+
   // Monotonic claim ID prevents stale async callbacks from updating state.
   const claimIdRef = useRef(0);
+
+  /**
+   * Mark a stream's progress data as fresh again (indexer has caught up).
+   * Safe to call even when the stream is not currently stale.
+   */
+  const markFresh = useCallback((streamId: string) => {
+    setStaleState((prev) =>
+      prev.streamId === streamId ? { streamId: null, isStale: false } : prev,
+    );
+  }, []);
 
   const claim = useCallback(
     async ({ streamId, recipientAddress, amount, assetCode }: ClaimInput) => {
@@ -74,6 +114,12 @@ export function useClaimStream(
         if (claimIdRef.current !== claimId) return;
 
         setClaimState({ streamId, status: "confirmed", error: null });
+
+        // Mark the stream progress as stale immediately: the on-chain claim
+        // succeeded but the indexer may not have caught up yet.  The parent
+        // component should call markFresh(streamId) once it re-fetches.
+        setStaleState({ streamId, isStale: true });
+
         await onSuccess(streamId, result, history);
 
         // Reset to idle after a short delay so the "Claimed ✓" label is visible
@@ -99,5 +145,7 @@ export function useClaimStream(
     claimState,
     claim,
     isPending: claimState.status === "pending",
+    staleState,
+    markFresh,
   };
 }
