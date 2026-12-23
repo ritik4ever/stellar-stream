@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listRecipientStreams, StreamEvent } from "../services/api";
 import { Stream } from "../types/stream";
 import { CopyableAddress } from "./CopyableAddress";
 import { useClaimStream, ClaimState } from "../hooks/useClaimStream";
 import { useClaimBatch, type BatchClaimInput } from "../hooks/useClaimBatch";
 import { ClaimBatchModal } from "./ClaimBatchModal";
+import { VestingBar } from "./VestingBar";
 import { ClaimResult } from "../services/soroban";
 
 interface RecipientDashboardProps {
@@ -160,16 +161,21 @@ export function RecipientDashboard({ recipientAddress }: RecipientDashboardProps
     }
   }, [recipientAddress]);
 
+  // A ref so handleClaimSuccess can call markFresh without declaring it
+  // before useClaimStream (which would create a temporal dead zone error).
+  const markFreshRef = useRef<((streamId: string) => void) | null>(null);
+
   /**
    * On successful on-chain claim:
    * 1. Refresh stream list so vested/remaining amounts are up-to-date.
-   * 2. Show success toast.
-   * The history parameter is available for callers that want to reconcile
-   * event logs — here we surface it via the toast message.
+   * 2. Mark stream progress as fresh (indexer has caught up).
+   * 3. Show success toast.
    */
   const handleClaimSuccess = useCallback(
     async (streamId: string, result: ClaimResult, _history: StreamEvent[]) => {
       await refreshStreams();
+      // The re-fetch completed — progress data is now up-to-date.
+      markFreshRef.current?.(streamId);
       setToast({
         message: `Successfully claimed ${result.claimedAmount} ${result.assetCode} from stream ${streamId}. Transaction hash: ${result.txHash}`,
         type: "success",
@@ -205,10 +211,14 @@ export function RecipientDashboard({ recipientAddress }: RecipientDashboardProps
     setToast({ message, type: "error" });
   }, []);
 
-  const { claimState, claim, isPending } = useClaimStream(
+  const { claimState, claim, isPending, staleState, markFresh } = useClaimStream(
     handleClaimSuccess,
     handleClaimFailure,
   );
+
+  // Keep the ref in sync so handleClaimSuccess can call markFresh
+  // without it being in the callback's dependency array.
+  markFreshRef.current = markFresh;
 
   // Safely dismiss modals and pending operations if recipient switches account mid-request
   useEffect(() => {
@@ -525,16 +535,22 @@ export function RecipientDashboard({ recipientAddress }: RecipientDashboardProps
                         </span>
                       </td>
                       <td>
-                        <div className="progress-copy">
-                          <strong>{stream.progress.percentComplete}%</strong>
-                        </div>
-                        <div className="progress-bar" aria-hidden>
-                          <div
-                            style={{
-                              width: `${Math.min(stream.progress.percentComplete, 100)}%`,
-                            }}
-                          />
-                        </div>
+                        <VestingBar
+                          percentComplete={stream.progress.percentComplete}
+                          vestedAmount={stream.progress.vestedAmount}
+                          totalAmount={stream.totalAmount}
+                          remainingAmount={stream.progress.remainingAmount}
+                          assetCode={stream.assetCode}
+                          status={stream.progress.status}
+                          isStale={
+                            staleState.isStale && staleState.streamId === stream.id
+                          }
+                          isRefreshing={isPending}
+                          onRefresh={async () => {
+                            await refreshStreams();
+                            markFresh(stream.id);
+                          }}
+                        />
                       </td>
                       <td>
                         <ClaimButton

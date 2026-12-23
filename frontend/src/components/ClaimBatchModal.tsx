@@ -95,7 +95,7 @@ export function ClaimBatchModal({
           </p>
         )}
 
-        {(state.phase === "ready" || isClaiming || isComplete) && (
+        {(state.phase === "ready" || isClaiming || isComplete || state.error) && (
           <>
             <p
               id="claim-batch-summary"
