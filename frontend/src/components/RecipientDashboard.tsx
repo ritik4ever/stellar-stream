@@ -6,6 +6,8 @@ import { useClaimStream, ClaimState } from "../hooks/useClaimStream";
 import { useClaimBatch, type BatchClaimInput } from "../hooks/useClaimBatch";
 import { ClaimBatchModal } from "./ClaimBatchModal";
 import { ClaimResult } from "../services/soroban";
+import { usePendingClaim } from "../services/pendingClaim";
+import { useOnlineStatus } from "../hooks/useOnlineStatus";
 
 interface RecipientDashboardProps {
   /** Connected wallet address (recipient account). When null, user must connect. */
@@ -67,6 +69,7 @@ interface ClaimButtonProps {
   assetCode: string;
   claimState: ClaimState;
   walletConnected: boolean;
+  claimBlocked: boolean;
   onClaim: () => void;
 }
 
@@ -76,13 +79,14 @@ function ClaimButton({
   assetCode,
   claimState,
   walletConnected,
+  claimBlocked,
   onClaim,
 }: ClaimButtonProps) {
   const isThisStream = claimState.streamId === streamId;
   const isPending = isThisStream && claimState.status === "pending";
   const isConfirmed = isThisStream && claimState.status === "confirmed";
   const isFailed = isThisStream && claimState.status === "failed";
-  const disabled = !walletConnected || isPending || claimableAmount <= 0;
+  const disabled = !walletConnected || claimBlocked || isPending || claimableAmount <= 0;
 
   let label = `Claim ${claimableAmount} ${assetCode}`;
   if (!walletConnected) label = "Connect wallet";
@@ -131,6 +135,8 @@ function getStellarExpertTxUrl(txHash: string): string {
 // ---------------------------------------------------------------------------
 
 export function RecipientDashboard({ recipientAddress }: RecipientDashboardProps) {
+  const pendingClaim = usePendingClaim();
+  const isOnline = useOnlineStatus();
   const [streams, setStreams] = useState<Stream[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -209,6 +215,8 @@ export function RecipientDashboard({ recipientAddress }: RecipientDashboardProps
     handleClaimSuccess,
     handleClaimFailure,
   );
+
+  const claimBlocked = !isOnline || pendingClaim !== null || isPending || isBatchClaiming;
 
   // Safely dismiss modals and pending operations if recipient switches account mid-request
   useEffect(() => {
@@ -463,7 +471,7 @@ export function RecipientDashboard({ recipientAddress }: RecipientDashboardProps
                 <button
                   type="button"
                   className="btn-claim"
-                  disabled={isPending || isBatchClaiming || totalClaimable <= 0}
+                  disabled={claimBlocked || totalClaimable <= 0}
                   aria-label={totalClaimable <= 0 ? "No claimable streams to claim" : "Claim all streams"}
                   onClick={async () => {
                     const inputs: BatchClaimInput[] = activeStreams.map((s) => ({
@@ -543,6 +551,7 @@ export function RecipientDashboard({ recipientAddress }: RecipientDashboardProps
                           assetCode={stream.assetCode}
                           claimState={claimState}
                           walletConnected={Boolean(recipientAddress)}
+                          claimBlocked={claimBlocked}
                           onClaim={() =>
                             claim({
                               streamId: stream.id,

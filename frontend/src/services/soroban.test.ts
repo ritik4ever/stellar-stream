@@ -14,7 +14,8 @@ const getStreamHistoryMock = vi.fn();
 const fakePreparedTransaction = {
   toXDR: vi.fn(() => "prepared-claim-xdr"),
 };
-const fakeSignedTransaction = { kind: "signed-tx" };
+const TX_HASH = "a1".repeat(32);
+const fakeSignedTransaction = { hash: () => Buffer.from(TX_HASH, "hex") };
 
 vi.mock("@stellar/freighter-api", () => ({
   signTransaction,
@@ -67,7 +68,7 @@ vi.mock("@stellar/stellar-sdk", () => {
       return this;
     }
 
-    setTimeout() {
+    setTimebounds() {
       return this;
     }
 
@@ -108,7 +109,7 @@ describe("claimStream", () => {
 
     getAccount.mockResolvedValue({ accountId: "GRECIPIENT" });
     prepareTransaction.mockResolvedValue(fakePreparedTransaction);
-    sendTransaction.mockResolvedValue({ status: "PENDING", hash: "txhash123" });
+    sendTransaction.mockResolvedValue({ status: "PENDING", hash: TX_HASH });
     getTransaction.mockResolvedValue({ status: "SUCCESS" });
     signTransaction.mockResolvedValue("signed-claim-xdr");
     reconcileStreamMock.mockResolvedValue({ id: "1" });
@@ -146,8 +147,74 @@ describe("claimStream", () => {
     expect(response.result).toEqual({
       claimedAmount: 500,
       assetCode: "USDC",
-      txHash: "txhash123",
+      txHash: TX_HASH,
     });
+  });
+
+  it("recovers an unacknowledged signed claim by hash without resubmitting", async () => {
+    const { claimStream } = await import("./soroban");
+    const { getPendingClaim, checkPendingClaim } = await import("./pendingClaim");
+    sendTransaction.mockClear();
+    let loseAcknowledgement!: (error: Error) => void;
+    sendTransaction.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      loseAcknowledgement = reject;
+    }));
+    const online = vi.spyOn(window.navigator, "onLine", "get");
+    getTransaction.mockClear();
+    getTransaction.mockResolvedValueOnce({ status: "NOT_FOUND" });
+
+    const claim = claimStream("1", "GRECIPIENT", 500, "USDC");
+    await vi.waitFor(() =>
+      expect(getPendingClaim()).toMatchObject({
+        status: "pending",
+        reference: TX_HASH,
+        streamId: "1",
+      }),
+    );
+    online.mockReturnValue(false);
+    loseAcknowledgement(new Error("Connection lost"));
+    await vi.waitFor(() => expect(getPendingClaim()?.status).toBe("unknown"));
+    await checkPendingClaim();
+    expect(getTransaction).not.toHaveBeenCalled();
+    online.mockRestore();
+    await expect(claimStream("1", "GRECIPIENT", 500, "USDC")).rejects.toThrow(
+      "already in progress",
+    );
+    await checkPendingClaim();
+    expect(getPendingClaim()).toMatchObject({ status: "unknown" });
+    await checkPendingClaim();
+
+    await expect(claim).resolves.toMatchObject({ result: { txHash: TX_HASH } });
+    expect(getTransaction).toHaveBeenCalledWith(TX_HASH);
+    expect(sendTransaction).toHaveBeenCalledTimes(1);
+    expect(getPendingClaim()).toBeNull();
+  });
+
+  it("unlocks an expired claim only when RPC history covers its validity window", async () => {
+    const { claimStream } = await import("./soroban");
+    const { getPendingClaim, checkPendingClaim } = await import("./pendingClaim");
+    const now = Math.floor(Date.now() / 1_000);
+    sendTransaction.mockRejectedValueOnce(new Error("Connection lost"));
+    getTransaction
+      .mockResolvedValueOnce({
+        status: "NOT_FOUND",
+        oldestLedgerCloseTime: now,
+        latestLedgerCloseTime: now + 60,
+      })
+      .mockResolvedValueOnce({
+        status: "NOT_FOUND",
+        oldestLedgerCloseTime: now - 120,
+        latestLedgerCloseTime: now + 60,
+      });
+
+    const claim = claimStream("1", "GRECIPIENT", 500, "USDC");
+    const expired = expect(claim).rejects.toMatchObject({ code: "TRANSACTION_EXPIRED" });
+    await vi.waitFor(() => expect(getPendingClaim()?.status).toBe("unknown"));
+    await checkPendingClaim();
+    expect(getPendingClaim()?.status).toBe("unknown");
+    await checkPendingClaim();
+    await expired;
+    expect(getPendingClaim()).toBeNull();
   });
 
   it("reconciles the tx hash and fetches history after successful claim", async () => {
@@ -155,7 +222,7 @@ describe("claimStream", () => {
 
     const response = await claimStream("1", "GRECIPIENT", 500, "USDC");
 
-    expect(reconcileStreamMock).toHaveBeenCalledWith("1", "txhash123");
+    expect(reconcileStreamMock).toHaveBeenCalledWith("1", TX_HASH);
     expect(getStreamHistoryMock).toHaveBeenCalledWith("1");
     expect(response.history).toHaveLength(1);
     expect(response.history[0].eventType).toBe("claimed");
@@ -168,7 +235,7 @@ describe("claimStream", () => {
 
     const response = await claimStream("1", "GRECIPIENT", 500, "USDC");
 
-    expect(response.result.txHash).toBe("txhash123");
+    expect(response.result.txHash).toBe(TX_HASH);
     expect(response.history).toEqual([]);
   });
 });

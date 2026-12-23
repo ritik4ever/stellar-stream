@@ -1,38 +1,47 @@
-import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { useOnlineStatus } from "../hooks/useOnlineStatus";
+import { checkPendingClaim, usePendingClaim } from "../services/pendingClaim";
 
-/**
- * Banner component that shows when the user is offline
- * Provides feedback about cached data availability
- */
 export function OfflineBanner() {
   const isOnline = useOnlineStatus();
+  const claim = usePendingClaim();
 
-  if (isOnline) {
-    return null;
-  }
+  if (isOnline && !claim) return null;
 
   return (
-    <div className="bg-yellow-50 border-l-4 border-yellow-400 p-4 mb-4">
-      <div className="flex">
-        <div className="flex-shrink-0">
-          <svg
-            className="h-5 w-5 text-yellow-400"
-            viewBox="0 0 20 20"
-            fill="currentColor"
-          >
-            <path
-              fillRule="evenodd"
-              d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z"
-              clipRule="evenodd"
-            />
-          </svg>
-        </div>
-        <div className="ml-3">
-          <p className="text-sm text-yellow-700">
+    <section
+      className={isOnline ? "offline-guard offline-guard--restored" : "offline-banner"}
+      aria-label="Connection and transaction status"
+    >
+      <div className="offline-banner__body">
+        {!isOnline && (
+          <p className="offline-banner__message" role="status">
             <strong>You're offline.</strong> Showing cached data. Some features may be limited until you reconnect.
           </p>
-        </div>
+        )}
+        {claim && (
+          <div className="offline-guard">
+            <p className="offline-guard__message" role="status">
+              <strong>Claim for stream {claim.streamId} awaiting confirmation.</strong>{" "}
+              Transaction reference <code className="offline-guard__reference">{claim.reference}</code>.{" "}
+              Duplicate claims are disabled.
+            </p>
+            {claim.error && <p className="offline-guard__error" role="alert">{claim.error}</p>}
+            <div className="offline-guard__controls">
+              <button
+                type="button"
+                className="offline-guard__button offline-guard__button--check"
+                disabled={!isOnline || claim.status !== "unknown"}
+                onClick={() => { void checkPendingClaim(); }}
+              >
+                {claim.status === "recovering" ? "Checking status…" : "Check transaction status"}
+              </button>
+              <button type="button" className="offline-guard__button" disabled>
+                Resubmit claim
+              </button>
+            </div>
+          </div>
+        )}
       </div>
-    </div>
+    </section>
   );
 }

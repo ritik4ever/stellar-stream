@@ -24,6 +24,7 @@ import {
 import { useWebSocket } from "../hooks/useWebSocket";
 
 interface StreamsTableProps {
+  actionsDisabled?: boolean;
   streams: Stream[];
   loading?: boolean;
   filters: ListStreamsFilters;
@@ -96,6 +97,7 @@ function formatDuration(seconds: number): string {
 }
 
 export function StreamsTable({
+  actionsDisabled = false,
   streams,
   loading = false,
   filters,
@@ -254,7 +256,7 @@ export function StreamsTable({
 
   const handleBulkCancel = useCallback(async () => {
     const idsToCancel = Array.from(selectedStreamIds);
-    if (idsToCancel.length === 0) return;
+    if (actionsDisabled || idsToCancel.length === 0) return;
 
     setIsBulkCanceling(true);
     setBulkCancelProgress({ current: 0, total: idsToCancel.length });
@@ -271,7 +273,7 @@ export function StreamsTable({
     setSelectedStreamIds(new Set());
     setIsBulkCanceling(false);
     setBulkCancelProgress({ current: 0, total: 0 });
-  }, [selectedStreamIds]);
+  }, [actionsDisabled, selectedStreamIds]);
 
   useEffect(() => {
     setSelectedStreamIds((prev) => {
@@ -394,6 +396,7 @@ export function StreamsTable({
         dataIndex={dataIndex}
         onToggleTimeline={toggleTimeline}
         onCheckboxToggle={handleCheckboxToggle}
+        actionsDisabled={actionsDisabled}
         onCancel={onCancel}
         onPause={onPause}
         onResume={onResume}
@@ -674,7 +677,7 @@ export function StreamsTable({
         </div>
       </div>
 
-      {selectedStreamIds.size > 0 && (
+      {selectedStreamIds.size > 0 && !actionsDisabled && (
         <BulkActionBar
           selectedCount={selectedStreamIds.size}
           isFiltered={Boolean(filters.status || filters.asset || filters.search || filters.sender || filters.recipient)}
@@ -777,6 +780,7 @@ interface StreamRowProps {
   measureRef?: (element: HTMLTableRowElement | null) => void;
   onToggleTimeline: (id: string) => void;
   onCheckboxToggle: (id: string) => void;
+  actionsDisabled: boolean;
   onCancel: (id: string) => Promise<void>;
   onPause: (id: string) => Promise<void>;
   onResume: (id: string) => Promise<void>;
@@ -797,6 +801,7 @@ const StreamRow = memo(function StreamRow({
   measureRef,
   onToggleTimeline,
   onCheckboxToggle,
+  actionsDisabled,
   onCancel,
   onPause,
   onResume,
@@ -905,6 +910,7 @@ const StreamRow = memo(function StreamRow({
                 className="btn-ghost"
                 type="button"
                 aria-label={`Pause stream ${stream.id}`}
+                disabled={actionsDisabled}
                 onClick={() => onPause(stream.id)}
               >
                 ⏸ Pause
@@ -915,6 +921,7 @@ const StreamRow = memo(function StreamRow({
                 className="btn-ghost"
                 type="button"
                 aria-label={`Resume stream ${stream.id}`}
+                disabled={actionsDisabled}
                 onClick={() => onResume(stream.id)}
               >
                 ▶ Resume
@@ -925,7 +932,7 @@ const StreamRow = memo(function StreamRow({
               type="button"
               aria-label={`Cancel stream ${stream.id}`}
               onClick={() => onCancel(stream.id)}
-              disabled={isFinalised}
+              disabled={isFinalised || actionsDisabled}
             >
               Cancel
             </button>

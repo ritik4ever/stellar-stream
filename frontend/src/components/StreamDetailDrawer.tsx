@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
 import { Stream } from "../types/stream";
 import { ApiError, StreamEvent, getStream, getStreamHistory } from "../services/api";
 import { CopyableAddress } from "./CopyableAddress";
@@ -27,6 +27,8 @@ export function TxHashLink({ txHash }: { txHash: string }) {
 }
 
 interface StreamDetailDrawerProps {
+  isOpen?: boolean;
+  onPendingChange?: (pending: boolean) => void;
   streamId: string;
   /** Called when the drawer should close */
   onClose: () => void;
@@ -85,6 +87,31 @@ function eventLabel(type: StreamEvent["eventType"]): string {
   return labels[type] ?? type;
 }
 
+type DrawerActionKind = "cancel" | "pause" | "resume";
+
+/** An action submitted from the drawer, tied to the stream it was sent for. */
+interface DrawerAction {
+  kind: DrawerActionKind;
+  streamId: string;
+}
+
+interface DrawerActionError extends DrawerAction {
+  message: string;
+}
+
+const ACTION_COPY: Record<
+  DrawerActionKind,
+  { name: string; pending: string; fallbackError: string }
+> = {
+  cancel: { name: "Cancel", pending: "Canceling", fallbackError: "Cancel failed." },
+  pause: { name: "Pause", pending: "Pausing", fallbackError: "Pause failed." },
+  resume: { name: "Resume", pending: "Resuming", fallbackError: "Resume failed." },
+};
+
+function isFinalStatus(status: Stream["progress"]["status"] | undefined): boolean {
+  return status === "completed" || status === "canceled";
+}
+
 /** Skeleton block for loading state */
 function Skeleton({ width = "100%", height = "1rem" }: { width?: string; height?: string }) {
   return (
@@ -97,6 +124,8 @@ function Skeleton({ width = "100%", height = "1rem" }: { width?: string; height?
 }
 
 export function StreamDetailDrawer({
+  isOpen = true,
+  onPendingChange,
   streamId,
   onClose,
   onCancel,
@@ -111,15 +140,32 @@ export function StreamDetailDrawer({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorKind, setErrorKind] = useState<"missing" | "load" | "refresh" | null>(null);
-  const [canceling, setCanceling] = useState(false);
-  const [cancelError, setCancelError] = useState<string | null>(null);
-  const [pausing, setPausing] = useState(false);
-  const [resuming, setResuming] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  // The action in flight (if any) and the stream it was submitted for. Kept
+  // across stream switches so a pending action can never be submitted twice
+  // and its result is never applied to a different stream (#1567).
+  const [pendingAction, setPendingAction] = useState<DrawerAction | null>(null);
+  const [actionErrorState, setActionErrorState] = useState<DrawerActionError | null>(null);
+  // Polite screen-reader announcements for navigation and action outcomes.
+  const [announcement, setAnnouncement] = useState("");
 
   // Abort controller to avoid race conditions on rapid open/close
   const abortRef = useRef<AbortController | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  // Synchronous guard: React state updates are async, so a fast double click
+  // could otherwise dispatch the same on-chain action twice.
+  const pendingRef = useRef<DrawerAction | null>(null);
+  // The stream currently shown, readable from async action continuations.
+  const streamIdRef = useRef(streamId);
+  const openRef = useRef(isOpen);
+  useLayoutEffect(() => {
+    streamIdRef.current = streamId;
+    openRef.current = isOpen;
+  }, [streamId, isOpen]);
+  const previousStreamIdRef = useRef<string | null>(null);
+  const restoreFocusAfterActionRef = useRef(false);
+  const previousStatusRef = useRef<{ id: string; status: Stream["progress"]["status"] } | null>(null);
 
   const fetchData = useCallback(async (id: string, refresh = false) => {
     abortRef.current?.abort();
@@ -168,12 +214,14 @@ export function StreamDetailDrawer({
 
   // Fetch whenever streamId changes
   useEffect(() => {
+    if (!isOpen) return;
     fetchData(streamId);
     return () => { abortRef.current?.abort(); };
-  }, [streamId, fetchData]);
+  }, [isOpen, streamId, fetchData]);
 
   // Pause updates while document is hidden, refresh when tab becomes visible
   useEffect(() => {
+    if (!isOpen) return;
     function onVisibilityChange() {
       if (document.visibilityState === "visible") {
         fetchData(streamId, true);
@@ -181,15 +229,62 @@ export function StreamDetailDrawer({
     }
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
-  }, [streamId, fetchData]);
+  }, [isOpen, streamId, fetchData]);
 
   // Auto-focus close button when drawer opens
   useEffect(() => {
-    closeButtonRef.current?.focus();
-  }, []);
+    if (isOpen) closeButtonRef.current?.focus();
+  }, [isOpen]);
+
+  // Switching streams while the drawer is open: announce the new stream and
+  // move focus to the heading, since the previously focused control (often an
+  // action button) is unmounted while the new stream loads.
+  useEffect(() => {
+    if (!isOpen) return;
+    const previous = previousStreamIdRef.current;
+    previousStreamIdRef.current = streamId;
+    if (previous === null || previous === streamId) return;
+    setAnnouncement(`Showing stream ${streamId}.`);
+    titleRef.current?.focus();
+  }, [isOpen, streamId]);
+
+  // The selected stream closing (completed/canceled) while it is shown: its
+  // actions disappear, so announce that and keep focus inside the drawer.
+  useEffect(() => {
+    if (!stream || stream.id !== streamId) return;
+    const previous = previousStatusRef.current;
+    previousStatusRef.current = { id: stream.id, status: stream.progress.status };
+    if (
+      previous &&
+      previous.id === stream.id &&
+      !isFinalStatus(previous.status) &&
+      isFinalStatus(stream.progress.status)
+    ) {
+      setAnnouncement(
+        `Stream ${stream.id} is now ${stream.progress.status}. Actions are no longer available.`
+      );
+      const active = document.activeElement;
+      if (!active || active === document.body || !panelRef.current?.contains(active)) {
+        titleRef.current?.focus();
+      }
+    }
+  }, [stream, streamId]);
+
+  // After an action on the shown stream finishes and the drawer has refreshed,
+  // the button that was pressed may be gone (Pause becomes Resume). Put focus
+  // on the next available action, or the heading when none is left.
+  useEffect(() => {
+    if (!restoreFocusAfterActionRef.current || pendingAction || refreshing || loading) return;
+    restoreFocusAfterActionRef.current = false;
+    const nextAction = panelRef.current?.querySelector<HTMLButtonElement>(
+      "[data-drawer-action]:not(:disabled)"
+    );
+    (nextAction ?? titleRef.current)?.focus();
+  }, [pendingAction, refreshing, loading, stream]);
 
   // Trap focus inside drawer and close on Escape
   useEffect(() => {
+    if (!isOpen) return;
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") {
         onClose();
@@ -199,66 +294,113 @@ export function StreamDetailDrawer({
       const panel = document.getElementById("stream-detail-panel");
       if (!panel) return;
       const focusable = panel.querySelectorAll<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+        'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
       );
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (e.shiftKey ? document.activeElement === first : document.activeElement === last) {
+      if (e.shiftKey ? document.activeElement === first || document.activeElement === titleRef.current : document.activeElement === last) {
         e.preventDefault();
         (e.shiftKey ? last : first)?.focus();
       }
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [isOpen, onClose]);
 
-  async function handleCancel() {
-    if (!stream || !onCancel) return;
-    setCanceling(true);
-    setCancelError(null);
+  /**
+   * Run one drawer action for the stream currently shown.
+   *
+   * - Only one action can be in flight at a time (synchronous ref guard plus
+   *   disabled buttons), so nothing is ever submitted twice.
+   * - The result is applied to the stream the action was sent for. If the
+   *   user switched streams meanwhile the drawer is not refreshed with the
+   *   old stream's data; the outcome is announced and any error is kept for
+   *   when the user returns to that stream.
+   * - A failure is never retried automatically.
+   */
+  async function runAction(
+    kind: DrawerActionKind,
+    perform: (id: string) => Promise<void>
+  ): Promise<void> {
+    if (!stream || stream.id !== streamId || pendingRef.current) return;
+    const id = stream.id;
+    const action: DrawerAction = { kind, streamId: id };
+    const copy = ACTION_COPY[kind];
+
+    pendingRef.current = action;
+    onPendingChange?.(true);
+    setPendingAction(action);
+    setActionErrorState(null);
+    setAnnouncement(`${copy.pending} stream ${id}…`);
+
     try {
-      await onCancel(stream.id);
-      await fetchData(stream.id, true);
+      await perform(id);
+      if (openRef.current && streamIdRef.current === id) {
+        restoreFocusAfterActionRef.current = true;
+        setAnnouncement(`${copy.name} for stream ${id} finished.`);
+        await fetchData(id, true);
+      } else {
+        setAnnouncement(
+          `${copy.name} for stream ${id} finished while you were viewing stream ${streamIdRef.current}.`
+        );
+      }
     } catch (err) {
-      setCancelError(err instanceof Error ? err.message : "Cancel failed.");
+      const message = err instanceof Error ? err.message : copy.fallbackError;
+      setActionErrorState({ ...action, message });
+      if (openRef.current && streamIdRef.current === id) {
+        restoreFocusAfterActionRef.current = true;
+        setAnnouncement(`${copy.name} for stream ${id} failed. Nothing was resent.`);
+        if (err instanceof ApiError && err.statusCode === 404) {
+          setError(`Stream "${id}" could not be found. It may have been deleted.`);
+          setErrorKind("missing");
+        }
+      } else {
+        setAnnouncement(
+          `${copy.name} for stream ${id} failed: ${message}. Open stream ${id} to review it.`
+        );
+      }
     } finally {
-      setCanceling(false);
+      pendingRef.current = null;
+      onPendingChange?.(false);
+      setPendingAction(null);
     }
   }
 
-  async function handlePause() {
-    if (!stream || !onPause || !signAction) return;
-    setPausing(true);
-    setActionError(null);
-    try {
-      await signAction({ action: "pause", streamId: stream.id, timestamp: Date.now() });
-      await onPause(stream.id);
-      await fetchData(stream.id, true);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Pause failed.");
-    } finally {
-      setPausing(false);
-    }
+  function handleCancel() {
+    if (!onCancel) return;
+    return runAction("cancel", (id) => onCancel(id));
   }
 
-  async function handleResume() {
-    if (!stream || !onResume || !signAction) return;
-    setResuming(true);
-    setActionError(null);
-    try {
-      await signAction({ action: "resume", streamId: stream.id, timestamp: Date.now() });
-      await onResume(stream.id);
-      await fetchData(stream.id, true);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Resume failed.");
-    } finally {
-      setResuming(false);
-    }
+  function handlePause() {
+    if (!onPause || !signAction) return;
+    return runAction("pause", async (id) => {
+      await signAction({ action: "pause", streamId: id, timestamp: Date.now() });
+      await onPause(id);
+    });
   }
 
-  const isFinalised = stream
-    ? stream.progress.status === "completed" || stream.progress.status === "canceled"
-    : false;
+  function handleResume() {
+    if (!onResume || !signAction) return;
+    return runAction("resume", async (id) => {
+      await signAction({ action: "resume", streamId: id, timestamp: Date.now() });
+      await onResume(id);
+    });
+  }
+
+  const pendingHere = pendingAction !== null && pendingAction.streamId === streamId;
+  const pendingElsewhere = pendingAction !== null && pendingAction.streamId !== streamId;
+  const canceling = pendingHere && pendingAction?.kind === "cancel";
+  const pausing = pendingHere && pendingAction?.kind === "pause";
+  const resuming = pendingHere && pendingAction?.kind === "resume";
+  const errorHere = actionErrorState && actionErrorState.streamId === streamId ? actionErrorState : null;
+  const cancelError = errorHere?.kind === "cancel" ? errorHere.message : null;
+  const actionError = errorHere && errorHere.kind !== "cancel" ? errorHere.message : null;
+  const actionLocked = pendingAction !== null;
+  // Last data shown for this stream, kept when a refresh finds it gone so the
+  // user still sees which stream disappeared.
+  const lastKnown = stream && stream.id === streamId ? stream : null;
+
+  const isFinalised = stream ? isFinalStatus(stream.progress.status) : false;
 
   // Sender-only action gate: wallet must be connected and match stream sender
   const isSender =
@@ -284,6 +426,8 @@ export function StreamDetailDrawer({
     !isFinalised &&
     (!!onCancel || showPause || showResume);
 
+  if (!isOpen) return null;
+
   return (
     <div
       className="drawer-backdrop"
@@ -294,14 +438,42 @@ export function StreamDetailDrawer({
     >
       <aside
         id="stream-detail-panel"
+        ref={panelRef}
         className="drawer-panel"
-        aria-labelledby="drawer-title"
+        aria-labelledby="drawer-title drawer-stream-identity"
+        aria-busy={loading || refreshing}
       >
-        {/* Header */}
+        {/* Header — stays visible while the body scrolls, so stream identity
+            and any pending action are never scrolled or clipped away. */}
         <div className="drawer-header">
-          <h2 id="drawer-title" className="drawer-title">
-            Stream Detail
-          </h2>
+          <div className="drawer-heading">
+            <h2 id="drawer-title" ref={titleRef} tabIndex={-1} className="drawer-title">
+              Stream Detail
+            </h2>
+            <p
+              id="drawer-stream-identity"
+              className="drawer-identity"
+              data-testid="drawer-stream-identity"
+            >
+              {`Stream ${streamId}`}
+            </p>
+            {pendingAction && (
+              <p className="drawer-pending" data-testid="drawer-pending-action">
+                {pendingHere
+                  ? `${ACTION_COPY[pendingAction.kind].pending} stream ${pendingAction.streamId}…`
+                  : `${ACTION_COPY[pendingAction.kind].name} for stream ${pendingAction.streamId} is still in progress`}
+              </p>
+            )}
+            <div
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              className="sr-only"
+              data-testid="drawer-nav-announcer"
+            >
+              {announcement}
+            </div>
+          </div>
           <button
             ref={closeButtonRef}
             type="button"
@@ -329,15 +501,45 @@ export function StreamDetailDrawer({
                   <p className="drawer-error__title"><strong>Unable to load stream</strong></p>
                 )}
                 <p className="drawer-error__msg">{error}</p>
-                <button
-                  type="button"
-                  className="retry-btn"
-                  disabled={refreshing}
-                  onClick={() => fetchData(streamId, errorKind === "refresh")}
-                  style={{ marginTop: "0.5rem" }}
-                >
-                  Retry
-                </button>
+                {errorKind === "missing" && lastKnown && (
+                  <dl className="drawer-dl drawer-last-known" data-testid="drawer-last-known">
+                    <div className="drawer-dl__row">
+                      <dt>Last known status</dt>
+                      <dd>{lastKnown.progress.status}</dd>
+                    </div>
+                    <div className="drawer-dl__row">
+                      <dt>Amount</dt>
+                      <dd>{lastKnown.totalAmount} {lastKnown.assetCode}</dd>
+                    </div>
+                  </dl>
+                )}
+                {errorKind === "missing" && (
+                  <p className="drawer-error__msg" data-testid="drawer-missing-hint">
+                    Retry checks again without resending any action. Close the drawer to pick another stream.
+                  </p>
+                )}
+                <div className="drawer-recovery-actions">
+                  <button
+                    type="button"
+                    className="retry-btn"
+                    disabled={refreshing}
+                    onClick={() => fetchData(streamId, errorKind === "refresh" || lastKnown !== null)}
+                    style={{ marginTop: "0.5rem" }}
+                  >
+                    Retry
+                  </button>
+                  {errorKind === "missing" && (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={onClose}
+                      style={{ marginTop: "0.5rem" }}
+                      data-testid="drawer-missing-close"
+                    >
+                      Close drawer
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -356,7 +558,7 @@ export function StreamDetailDrawer({
           )}
 
           {/* Content */}
-          {!loading && (!error || errorKind === "refresh") && stream && (
+          {!loading && (!error || errorKind === "refresh") && stream?.id === streamId && (
             <>
               {stream.progress.status === "canceled" && (
                 <div className="drawer-error" role="status" aria-label="Canceled stream">
@@ -520,6 +722,15 @@ export function StreamDetailDrawer({
                 <section className="drawer-section drawer-actions" aria-labelledby="drawer-actions-heading" data-testid="stream-progress-actions">
                   <h3 id="drawer-actions-heading" className="drawer-section-title">Actions</h3>
 
+                  {pendingElsewhere && pendingAction && (
+                    <p
+                      className="drawer-pending-notice"
+                      role="status"
+                      data-testid="drawer-pending-elsewhere"
+                    >
+                      {`${ACTION_COPY[pendingAction.kind].name} for stream ${pendingAction.streamId} is still in progress. Actions for stream ${streamId} are disabled until it finishes.`}
+                    </p>
+                  )}
                   {cancelError && (
                     <p className="drawer-cancel-error" role="alert">{cancelError}</p>
                   )}
@@ -542,9 +753,11 @@ export function StreamDetailDrawer({
                         type="button"
                         className="btn-ghost"
                         style={{ minHeight: "44px", minWidth: "44px", padding: "0.5rem 1rem" }}
-                        disabled={pausing}
+                        disabled={actionLocked}
                         onClick={handlePause}
                         aria-busy={pausing}
+                        aria-describedby="drawer-stream-identity"
+                        data-drawer-action="pause"
                         data-testid="stream-pause-btn"
                       >
                         {pausing ? "Pausing…" : "⏸ Pause"}
@@ -557,9 +770,11 @@ export function StreamDetailDrawer({
                         type="button"
                         className="btn-ghost"
                         style={{ minHeight: "44px", minWidth: "44px", padding: "0.5rem 1rem" }}
-                        disabled={resuming}
+                        disabled={actionLocked}
                         onClick={handleResume}
                         aria-busy={resuming}
+                        aria-describedby="drawer-stream-identity"
+                        data-drawer-action="resume"
                         data-testid="stream-resume-btn"
                       >
                         {resuming ? "Resuming…" : "▶ Resume"}
@@ -572,9 +787,11 @@ export function StreamDetailDrawer({
                         type="button"
                         className="btn-ghost"
                         style={{ minHeight: "44px", minWidth: "44px", padding: "0.5rem 1rem" }}
-                        disabled={isFinalised || canceling}
+                        disabled={isFinalised || actionLocked}
                         onClick={handleCancel}
                         aria-busy={canceling}
+                        aria-describedby="drawer-stream-identity"
+                        data-drawer-action="cancel"
                         data-testid="stream-cancel-btn"
                       >
                         {canceling ? "Canceling…" : "Cancel Stream"}
