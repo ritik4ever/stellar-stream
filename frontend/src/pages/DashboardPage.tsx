@@ -36,7 +36,9 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
   const wallet = propWallet || walletFromHook;
   const { showToast } = useToast();
   const { filters: urlFilters, setFilters: setUrlFilters } = useUrlFilters();
-  const [detailStreamId, setDetailStreamId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<{ streamId: string; isOpen: boolean } | null>(null);
+  const drawerPendingRef = useRef(false);
+  const [drawerPending, setDrawerPending] = useState(false);
   const [streams, setStreams] = useState<Stream[]>([]);
   const [issues, setIssues] = useState<OpenIssue[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
@@ -267,13 +269,15 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
     }
   }
 
-  async function handleCancel(streamId: string): Promise<void> {
+  async function handleCancel(streamId: string, reportInDrawer = false): Promise<void> {
+    if (!reportInDrawer && drawerPendingRef.current) return;
     try {
       await cancelStream(streamId);
       await refreshStreams(apiFilters);
       void refreshUnfilteredCount();
       showToast("Stream canceled", "info");
     } catch (err) {
+      if (reportInDrawer) throw err;
       if (err instanceof ApiError) {
         showToast(`Cancel failed (${err.statusCode}): ${err.message}`, "error");
         void refreshUnfilteredCount();
@@ -286,13 +290,15 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
     }
   }
 
-  async function handlePause(streamId: string): Promise<void> {
+  async function handlePause(streamId: string, reportInDrawer = false): Promise<void> {
+    if (!reportInDrawer && drawerPendingRef.current) return;
     try {
       await pauseStream(streamId);
       await refreshStreams(apiFilters);
       void refreshUnfilteredCount();
       showToast("Stream paused", "info");
     } catch (err) {
+      if (reportInDrawer) throw err;
       if (err instanceof ApiError) {
         showToast(`Pause failed (${err.statusCode}): ${err.message}`, "error");
         return;
@@ -301,13 +307,15 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
     }
   }
 
-  async function handleResume(streamId: string): Promise<void> {
+  async function handleResume(streamId: string, reportInDrawer = false): Promise<void> {
+    if (!reportInDrawer && drawerPendingRef.current) return;
     try {
       await resumeStream(streamId);
       await refreshStreams(apiFilters);
       void refreshUnfilteredCount();
       showToast("Stream resumed", "success");
     } catch (err) {
+      if (reportInDrawer) throw err;
       if (err instanceof ApiError) {
         showToast(`Resume failed (${err.statusCode}): ${err.message}`, "error");
         return;
@@ -387,7 +395,8 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
           onEditStartTime={(stream, triggerRef) =>
             setEditingStream({ stream, triggerRef })
           }
-          onOpenStream={setDetailStreamId}
+          actionsDisabled={drawerPending}
+          onOpenStream={(streamId) => setDetail({ streamId, isOpen: true })}
           onLoadMore={loadMore}
           hasMore={hasMore}
           loadingMore={loadingMore}
@@ -411,13 +420,18 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
         />
       )}
 
-      {detailStreamId && (
+      {detail && (
         <StreamDetailDrawer
-          streamId={detailStreamId}
-          onClose={() => setDetailStreamId(null)}
-          onCancel={handleCancel}
-          onPause={handlePause}
-          onResume={handleResume}
+          streamId={detail.streamId}
+          isOpen={detail.isOpen}
+          onPendingChange={(pending) => {
+            drawerPendingRef.current = pending;
+            setDrawerPending(pending);
+          }}
+          onClose={() => setDetail({ ...detail, isOpen: false })}
+          onCancel={(id) => handleCancel(id, true)}
+          onPause={(id) => handlePause(id, true)}
+          onResume={(id) => handleResume(id, true)}
           signAction={wallet.signAction}
           walletAddress={wallet.address}
         />

@@ -22,6 +22,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { getAuthToken, reconcileStream, getStreamHistory } from "./api";
 import type { StreamEvent } from "./api";
+import { setPendingClaim, waitForClaimRecovery } from "./pendingClaim";
 import { CONTRACT_ID, RPC_URL, NETWORK_PASSPHRASE } from "./contractClient";
 
 const API_BASE = (import.meta as any).env?.VITE_API_URL ?? "/api";
@@ -100,34 +101,45 @@ function toContractI128Amount(amount: number): bigint {
 function getRpcServer(): rpc.Server {
   return new rpc.Server(RPC_URL, {
     allowHttp: RPC_URL.startsWith("http://"),
+    timeout: 10_000,
   });
+}
+
+async function isClaimConfirmed(
+  server: rpc.Server,
+  txHash: string,
+  validity: { minTime: number; maxTime: number },
+): Promise<boolean> {
+  const tx = await server.getTransaction(txHash).catch(() => null);
+  if (tx?.status === "FAILED") {
+    throw new SorobanClaimError("Soroban claim transaction failed.", "TRANSACTION_FAILED");
+  }
+  if (
+    tx?.status === "NOT_FOUND" &&
+    tx.oldestLedgerCloseTime < validity.minTime &&
+    tx.latestLedgerCloseTime > validity.maxTime
+  ) {
+    throw new SorobanClaimError(
+      "The claim expired without being recorded. You can submit a new claim.",
+      "TRANSACTION_EXPIRED",
+    );
+  }
+  return tx?.status === "SUCCESS";
 }
 
 async function waitForFinalTransactionStatus(
   server: rpc.Server,
   txHash: string,
-): Promise<void> {
-  for (let attempt = 0; attempt < TX_POLL_ATTEMPTS; attempt++) {
-    let status: string;
-    try {
-      const tx = await server.getTransaction(txHash);
-      status = String((tx as { status?: unknown }).status ?? "");
-    } catch {
-      status = "NOT_FOUND";
-    }
-
-    if (status === "SUCCESS") return;
-
-    if (status === "FAILED") {
-      throw new SorobanClaimError(
-        "Soroban claim transaction failed.",
-        "TRANSACTION_FAILED",
-      );
-    }
-
+  validity: { minTime: number; maxTime: number },
+): Promise<boolean> {
+  for (let attempt = 0; attempt < TX_POLL_ATTEMPTS && navigator.onLine; attempt++) {
+    if (await isClaimConfirmed(server, txHash, validity)) return true;
     await sleep(TX_POLL_INTERVAL_MS);
   }
+  return false;
 }
+
+let claimInProgress = false;
 
 /**
  * Claim vested tokens from a stream.
@@ -143,6 +155,28 @@ export async function claimWithFreighter(
   recipientAddress: string,
   amount: number,
   assetCode = "tokens",
+): Promise<ClaimResponse> {
+  if (claimInProgress || !navigator.onLine) {
+    throw new SorobanClaimError(
+      claimInProgress ? "A claim is already in progress." : "Reconnect before claiming.",
+      claimInProgress ? "CLAIM_PENDING" : "OFFLINE",
+    );
+  }
+
+  claimInProgress = true;
+  try {
+    return await submitClaim(streamId, recipientAddress, amount, assetCode);
+  } finally {
+    claimInProgress = false;
+    setPendingClaim(null);
+  }
+}
+
+async function submitClaim(
+  streamId: string,
+  recipientAddress: string,
+  amount: number,
+  assetCode: string,
 ): Promise<ClaimResponse> {
   if (!CONTRACT_ID) {
     throw new SorobanClaimError(
@@ -161,6 +195,10 @@ export async function claimWithFreighter(
   const sourceAccount = await server.getAccount(recipientAddress);
   const contract = new Contract(CONTRACT_ID);
 
+  const now = Math.floor(Date.now() / 1_000);
+  // Include a minute of clock skew and bound the ledger history needed to
+  // distinguish an expired submission from a transaction with an unknown result.
+  const validity = { minTime: now - 60, maxTime: now + 30 };
   const transaction = new TransactionBuilder(sourceAccount, {
     fee: DEFAULT_FEE_STROOPS,
     networkPassphrase: NETWORK_PASSPHRASE,
@@ -173,7 +211,7 @@ export async function claimWithFreighter(
         nativeToScVal(contractAmount, { type: "i128" }),
       ),
     )
-    .setTimeout(30)
+    .setTimebounds(validity.minTime, validity.maxTime)
     .build();
 
   const preparedTransaction = await server.prepareTransaction(transaction);
@@ -189,24 +227,24 @@ export async function claimWithFreighter(
     NETWORK_PASSPHRASE,
   );
 
-  const sendResponse = await server.sendTransaction(signedTransaction);
-  const txHash = (sendResponse as { hash?: string }).hash;
-  if (!txHash) {
-    throw new SorobanClaimError(
-      "Soroban RPC did not return a transaction hash.",
-      "MISSING_TRANSACTION_HASH",
-    );
-  }
+  const txHash = Array.from(signedTransaction.hash(), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  setPendingClaim({ reference: txHash, streamId, status: "pending" });
 
-  const sendStatus = String((sendResponse as { status?: unknown }).status ?? "");
-  if (sendStatus && sendStatus !== "PENDING") {
+  // A missing acknowledgement does not prove that the submission failed.
+  const sendResponse = await server.sendTransaction(signedTransaction).catch(() => null);
+  if (sendResponse?.status === "ERROR") {
     throw new SorobanClaimError(
-      `Soroban claim submission failed: ${sendStatus}`,
+      "Soroban RPC rejected the claim transaction.",
       "TRANSACTION_SUBMISSION_FAILED",
     );
   }
 
-  await waitForFinalTransactionStatus(server, txHash);
+  const acknowledged = sendResponse?.status === "PENDING" || sendResponse?.status === "DUPLICATE";
+  if (!acknowledged || !(await waitForFinalTransactionStatus(server, txHash, validity))) {
+    await waitForClaimRecovery(() => isClaimConfirmed(server, txHash, validity));
+  }
 
   // Persist the on-chain transaction hash to the backend and fetch event history.
   // These calls are best-effort: the on-chain claim already succeeded.
