@@ -1,6 +1,7 @@
 import { WebSocketServer, WebSocket } from "ws";
 import { Server as HttpServer } from "http";
 import { logger } from "../logger";
+import { createProgressOrderTracker } from "./streamProgressOrder";
 
 interface WebSocketMessage {
   type: string;
@@ -8,6 +9,7 @@ interface WebSocketMessage {
   vestedAmount?: number;
   percentComplete?: number;
   timestamp?: number;
+  sequence?: number;
 }
 
 /**
@@ -22,8 +24,15 @@ interface SubscribedWebSocket extends WebSocket {
 }
 
 let wss: WebSocketServer | null = null;
+const progressOrder = createProgressOrderTracker();
+
+/** Test helper: clears per-stream progress broadcast ordering state. */
+export function resetWebSocketProgressOrder(): void {
+  progressOrder.clear();
+}
 
 export function initWebSocket(server: HttpServer): void {
+  progressOrder.clear();
   wss = new WebSocketServer({ server, path: "/api/ws" });
 
   wss.on("connection", (ws: WebSocket) => {
@@ -101,17 +110,39 @@ export function broadcastStreamProgress(
   streamId: string,
   vestedAmount: number,
   percentComplete: number,
-): void {
+  timestampOrOptions?: number | { timestamp?: number },
+): boolean {
   if (!wss) {
-    return;
+    return false;
+  }
+
+  const timestamp =
+    typeof timestampOrOptions === "number"
+      ? timestampOrOptions
+      : typeof timestampOrOptions?.timestamp === "number"
+        ? timestampOrOptions.timestamp
+        : Date.now();
+
+  const ordered = progressOrder.consider(streamId, {
+    timestamp,
+    vestedAmount,
+    percentComplete,
+  });
+  if (!ordered) {
+    logger.debug(
+      { streamId, timestamp },
+      "skipped stale or duplicate stream progress broadcast",
+    );
+    return false;
   }
 
   const message: WebSocketMessage = {
     type: "stream_progress",
     streamId,
-    vestedAmount,
-    percentComplete,
-    timestamp: Date.now(),
+    vestedAmount: ordered.vestedAmount,
+    percentComplete: ordered.percentComplete,
+    timestamp: ordered.timestamp,
+    sequence: ordered.sequence,
   };
 
   const data = JSON.stringify(message);
@@ -129,6 +160,8 @@ export function broadcastStreamProgress(
       });
     }
   });
+
+  return true;
 }
 
 /**

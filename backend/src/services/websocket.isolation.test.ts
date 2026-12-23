@@ -337,6 +337,46 @@ describe("WebSocket cross-user event isolation", () => {
       expect(msg).toHaveProperty("timestamp");
       expect(typeof msg.timestamp).toBe("number");
     });
+
+    it("delivers two updates with the same timestamp in monotonic sequence order", async () => {
+      const streamId = "stream-ordering-same-timestamp";
+      await subscribeToStream(clientA, streamId);
+
+      const collectPromise = collectMessages(clientA, 200);
+      broadcastStreamProgress(streamId, 100, 25, 1234567890);
+      broadcastStreamProgress(streamId, 200, 50, 1234567890);
+
+      const received = await collectPromise;
+      expect(received).toHaveLength(2);
+      expect(received.map((m) => m.vestedAmount)).toEqual([100, 200]);
+      expect(received.map((m) => m.sequence)).toEqual([1, 2]);
+      expect(received.map((m) => m.timestamp)).toEqual([1234567890, 1234567890]);
+    });
+
+    it("rejects a stale replay after reconnect and keeps the newer progress", async () => {
+      const streamId = "stream-ordering-reconnect";
+      await subscribeToStream(clientA, streamId);
+
+      const firstReceive = waitForMessage(clientA, 500);
+      broadcastStreamProgress(streamId, 200, 50, 5000);
+      await firstReceive;
+
+      await closeClient(clientA);
+      clientA = await connectClient(wsUrl);
+      await subscribeToStream(clientA, streamId);
+
+      const staleCollect = collectMessages(clientA, 200);
+      expect(broadcastStreamProgress(streamId, 100, 25, 4000)).toBe(false);
+      expect(broadcastStreamProgress(streamId, 150, 40, 5000)).toBe(false);
+      expect(await staleCollect).toHaveLength(0);
+
+      const nextReceive = waitForMessage(clientA, 500);
+      expect(broadcastStreamProgress(streamId, 250, 60, 6000)).toBe(true);
+      const next = await nextReceive;
+      expect(next.vestedAmount).toBe(250);
+      expect(next.percentComplete).toBe(60);
+      expect(next.sequence).toBe(2);
+    });
   });
 
   // -------------------------------------------------------------------------
