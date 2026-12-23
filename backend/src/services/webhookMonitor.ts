@@ -1,4 +1,4 @@
-import { getDb } from "./db";
+import { getWebhookQueueStats } from "./webhookQueueStats";
 import {
   webhookDeadLetters as webhookDeadLettersGauge,
   webhookOutcome as webhookOutcomeGauge,
@@ -42,6 +42,10 @@ export interface WebhookQueueCounts {
 }
 
 export interface WebhookQueueSnapshot extends WebhookQueueCounts {
+  /** Unix second at which this snapshot was collected. */
+  asOf: number;
+  /** True when one or more queue partitions could not be collected. */
+  partialData: boolean;
   /** Whether `WEBHOOK_DESTINATION_URL` is set. */
   destinationConfigured: boolean;
 }
@@ -65,11 +69,6 @@ export interface WebhookOutcomeSignal {
    */
   latencyMs: number;
   counts: WebhookQueueCounts;
-}
-
-function toCount(value: unknown): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
 /**
@@ -137,38 +136,15 @@ export function classifyWebhookOutcome(
  * never selects payload, url, or stream_id.
  */
 export function getWebhookQueueSnapshot(): WebhookQueueSnapshot {
-  const db = getDb();
-  const now = Math.floor(Date.now() / 1000);
-
-  const row = db
-    .prepare(
-      `SELECT
-         SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
-         SUM(CASE WHEN status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?)
-                  THEN 1 ELSE 0 END) AS due_now,
-         SUM(CASE WHEN status = 'pending' AND next_retry_at > ? THEN 1 ELSE 0 END) AS scheduled_retries,
-         SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS delivered
-       FROM webhook_deliveries`,
-    )
-    .get(now, now) as
-    | {
-        pending: number | null;
-        due_now: number | null;
-        scheduled_retries: number | null;
-        delivered: number | null;
-      }
-    | undefined;
-
-  const deadRow = db
-    .prepare(`SELECT COUNT(*) AS count FROM webhook_dead_letters`)
-    .get() as { count: number } | undefined;
-
+  const stats = getWebhookQueueStats();
   return {
-    pending: toCount(row?.pending),
-    dueNow: toCount(row?.due_now),
-    scheduledRetries: toCount(row?.scheduled_retries),
-    delivered: toCount(row?.delivered),
-    deadLetters: toCount(deadRow?.count),
+    asOf: stats.asOf,
+    partialData: stats.partialData,
+    pending: stats.pending,
+    dueNow: stats.dueNow,
+    scheduledRetries: stats.scheduledRetries,
+    delivered: stats.delivered,
+    deadLetters: stats.deadLetters,
     destinationConfigured: Boolean(process.env.WEBHOOK_DESTINATION_URL?.trim()),
   };
 }

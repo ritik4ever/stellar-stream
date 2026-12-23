@@ -248,6 +248,8 @@ webhook migrations, or the queue schema.
 | 1 | Bursty delivery queue | 25 deliveries become due at once | Queue drains: `pending: 0`, `delivered: 25`, `deadLetters: 0` |
 | 2 | Destination remains unavailable | The receiver refuses every attempt | Retry scheduled while the budget lasts (`pending: 1`, `scheduledRetries: 1`), then `deadLetters: 1` once the budget is exhausted |
 | 3 | Verdict has teeth | Expectation deliberately mismatched | `pass: false`, with the failing checks named |
+
+Queue-stat snapshots include `asOf` and `partialData`. Counts from one SQLite transaction share the same point in time. If collection fails, `partialData` is `true` and the verdict fails instead of presenting zero counts as complete. Dead-letter transitions use the same SQLite transaction so interrupted restarts cannot drop or duplicate a delivery.
 | 4 | Empty queue invariants | No deliveries at all | `pass: true`; `pending == dueNow + scheduledRetries` and `total == pending + delivered + deadLetters` |
 
 A red run means the queue no longer behaves the way the monitoring signal
