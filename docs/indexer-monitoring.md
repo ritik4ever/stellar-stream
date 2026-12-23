@@ -187,6 +187,48 @@ The "Scenario B1" and "Scenario B2" suites exercise:
 
 ---
 
+## Scenario C — Gap escalation and recovery after interruption
+
+When a poll finishes with an observed RPC head that leaves a ledger gap above
+`INDEXER_MONITOR_MAX_LEDGER_LAG` (default `100`), the indexer commits a durable
+escalation row to the `indexer_gap_escalations` table before any alert is sent.
+This is typical of a failed poll after `getLatestLedger` already advanced the
+observed head. Lags at or below the threshold do not escalate.
+
+The escalation has two states:
+
+| Status | Meaning |
+|---|---|
+| `pending` | Recorded durably; the alert has not been emitted yet. |
+| `delivered` | Alert emitted; the row is retained until the gap closes. |
+
+Delivery happens on the next poll **before** the next RPC call and on startup
+for rows recovered from SQLite. Therefore:
+
+- **RPC recovers before the alert is sent:** the pending row is still delivered
+  on the next poll, even when that poll succeeds and catches up.
+- **Process is interrupted before delivery:** the pending row survives restart
+  and is delivered once by `initIndexer()`.
+- **Process is interrupted after delivery:** the delivered row is not emitted a
+  second time; the next healthy poll closes it.
+- **Alert sink fails:** the row stays `pending` so a later poll or restart
+  retries it. A crash after emission but before the delivered update can re-emit
+  once; consumers can deduplicate by the stable `escalationRef`.
+
+The monitoring outcome (`GET /api/indexer/monitoring` and
+`getIndexerOutcomeSignal()`) includes the active record as `gapEscalation`
+(`null` when none exists). It contains only ledgers, counts, timestamps, status,
+and a redacted reference such as `indexer-gap:800-1000`; it never includes the
+RPC URL, contract ID, credentials, or raw provider error text.
+
+Healthy catch-up polls still advance the checkpoint and deduplicate events as
+before. Escalation bookkeeping does not change event writes, so committed events
+are neither dropped nor applied twice when a recovered poll replays a gap.
+
+Focused tests: `npx vitest run src/services/indexer.gapEscalation.test.ts`.
+
+---
+
 ## Configuration reference
 
 | Variable | Default | Constraint | Effect |
@@ -208,12 +250,14 @@ hardcoded in the `CircuitBreaker` constructor in `indexer.ts`.
 |---|---|
 | `backend/src/services/indexer.ts` | Polling loop, `CircuitBreaker`, `classifyRpcFailure`, `getIndexerMonitoringSnapshot`, checkpoint persistence |
 | `backend/src/services/indexerMonitor.ts` | `classifyIndexerOutcome`, `refreshIndexerMetrics`, outcome types and codes |
+| `backend/src/services/indexerGapEscalation.ts` | Durable gap escalation table, observation, delivery and restart recovery |
 | `backend/src/services/metrics.ts` | Prometheus gauge/counter definitions |
 | `backend/src/services/indexer.monitoring.test.ts` | Reproducible tests for Scenario A and Scenario B (this document's acceptance criteria) |
 | `backend/src/services/indexer.test.ts` | Unit tests: event processing, checkpoint, pagination, fallback, error handling, monitoring snapshot |
 | `backend/src/services/indexerMonitor.test.ts` | Unit tests: all outcome classifications, Prometheus publishing, secret safety |
 | `backend/src/services/indexer.circuitbreaker.test.ts` | Unit tests: all circuit breaker state transitions |
 | `backend/src/services/indexer.gap.test.ts` | Unit tests: gap-fill on restart, cursor persistence, deduplication |
+| `backend/src/services/indexer.gapEscalation.test.ts` | Unit/integration tests: threshold, pending/delivered lifecycle, restart recovery, RPC recovery before delivery, redaction |
 | `backend/src/services/indexer.backfill.test.ts` | Unit tests: first page at configured start ledger, RPC truncation pagination, delay and failure recovery |
 | `backend/src/services/indexer.replay.test.ts` | Unit tests: replayed event pages, identical event IDs, and process restart between cursor write and row insert |
 
