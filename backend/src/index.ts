@@ -2509,6 +2509,7 @@ app.get(
         outcomeCode: signal.outcomeCode,
         detail: signal.detail,
         state: signal.state,
+        gap: signal.gap,
         counters,
       });
     } catch (error: any) {
