@@ -1,9 +1,26 @@
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { act, render, screen, fireEvent, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { StreamsTable, STREAMS_TABLE_VIRTUAL_OVERSCAN } from "./StreamsTable";
 import { Stream } from "../types/stream";
+
+const { wsOnMessageRef } = vi.hoisted(() => ({
+  wsOnMessageRef: { current: null as ((message: unknown) => void) | null },
+}));
+
+vi.mock("../hooks/useWebSocket", () => ({
+  useWebSocket: (url: string, options?: { onMessage?: (message: unknown) => void }) => {
+    wsOnMessageRef.current = options?.onMessage ?? null;
+    return { lastMessage: null, readyState: url ? 1 : 0 };
+  },
+}));
+
+vi.mock("./CopyableAddress", () => ({
+  CopyableAddress: ({ address }: { address: string }) => (
+    <span>{address.slice(0, 8)}...</span>
+  ),
+}));
 
 const noop = vi.fn().mockResolvedValue(undefined);
 
@@ -358,6 +375,7 @@ describe("StreamsTable WebSocket progress updates", () => {
   beforeEach(() => {
     localStorage.clear();
     vi.stubEnv("VITE_WS_URL", "");
+    wsOnMessageRef.current = null;
   });
 
   afterEach(() => {
@@ -371,22 +389,63 @@ describe("StreamsTable WebSocket progress updates", () => {
     expect(screen.getByText(/Live updates paused/i)).toBeInTheDocument();
   });
 
-  it("updates progress bar when WebSocket message received", () => {
-    const streams = [
-      createMockStream("1", "active"),
-      createMockStream("2", "active"),
-    ];
-    
-    render(<StreamsTable {...defaultProps} streams={streams} />);
-    
-    // Initial progress for stream 1
-    const initialProgress = screen.getByText("20%");
-    expect(initialProgress).toBeInTheDocument();
-    
-    // Full integration testing would require:
-    // 1. Mocking useWebSocket hook to capture onMessage callback
-    // 2. Simulating a stream_progress message with { streamId: "1", progress: { percentComplete: 50 } }
-    // 3. Asserting the progress bar for stream 1 updates to "50%"
-    // The component structure is in place to handle this via streamProgressUpdates Map
+  it("applies flat stream_progress updates monotonically using same-timestamp sequence", () => {
+    render(
+      <StreamsTable
+        {...defaultProps}
+        streams={[createMockStream("1", "active")]}
+      />,
+    );
+
+    expect(screen.getByText("20.00%")).toBeInTheDocument();
+    expect(wsOnMessageRef.current).not.toBeNull();
+
+    act(() => {
+      wsOnMessageRef.current?.({
+        type: "stream_progress",
+        streamId: "1",
+        vestedAmount: 50,
+        percentComplete: 50,
+        timestamp: 1_000,
+        sequence: 1,
+      });
+    });
+    expect(screen.getByText("50.00%")).toBeInTheDocument();
+
+    act(() => {
+      wsOnMessageRef.current?.({
+        type: "stream_progress",
+        streamId: "1",
+        vestedAmount: 40,
+        percentComplete: 40,
+        timestamp: 999,
+        sequence: 2,
+      });
+    });
+    expect(screen.getByText("50.00%")).toBeInTheDocument();
+
+    act(() => {
+      wsOnMessageRef.current?.({
+        type: "stream_progress",
+        streamId: "1",
+        vestedAmount: 60,
+        percentComplete: 60,
+        timestamp: 1_000,
+        sequence: 2,
+      });
+    });
+    expect(screen.getByText("60.00%")).toBeInTheDocument();
+
+    act(() => {
+      wsOnMessageRef.current?.({
+        type: "stream_progress",
+        streamId: "1",
+        vestedAmount: 30,
+        percentComplete: 30,
+        timestamp: 1_000,
+        sequence: 1,
+      });
+    });
+    expect(screen.getByText("60.00%")).toBeInTheDocument();
   });
 });

@@ -26,6 +26,7 @@ import {
 import { ListStreamsFilters } from "../services/api";
 import { OpenIssue, Stream } from "../types/stream";
 import { StatsPanel } from "../components/StatsPanel";
+import { isNewerProgressUpdate } from "../utils/progressOrdering";
 
 export interface DashboardPageProps {
   wallet?: FreighterState;
@@ -51,6 +52,7 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
   const [totalUnfilteredCount, setTotalUnfilteredCount] = useState<number>(0);
   const streamRequestId = useRef(0);
   const retryInFlight = useRef(false);
+  const progressOrderRef = useRef<Map<string, { timestamp?: number; sequence?: number }>>(new Map());
   const CREATE_STREAM_SECTION_ID = "create-stream-section";
 
   const scrollToCreateStream = useCallback(() => {
@@ -72,6 +74,8 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
     streamId?: string;
     vestedAmount?: number;
     percentComplete?: number;
+    timestamp?: number;
+    sequence?: number;
   }>(wsUrl);
 
   const metricsHistory = useMetricsHistory("7d");
@@ -218,9 +222,17 @@ export function DashboardPage({ wallet: propWallet }: DashboardPageProps) {
     if (!eventKind) return;
 
     if (eventKind === "stream_progress") {
+      const streamId = lastMessage.streamId;
+      if (!streamId) return;
+      const lastOrder = progressOrderRef.current.get(streamId);
+      if (!isNewerProgressUpdate(lastMessage, lastOrder)) return;
+      progressOrderRef.current.set(streamId, {
+        timestamp: lastMessage.timestamp,
+        sequence: lastMessage.sequence,
+      });
       setStreams((prev) =>
         prev.map((stream) =>
-          stream.id === lastMessage.streamId
+          stream.id === streamId
             ? {
                 ...stream,
                 progress: {

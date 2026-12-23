@@ -7,7 +7,7 @@
  * end-to-end without mocking the WS layer.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer, Server as HttpServer } from "http";
 import { AddressInfo } from "net";
 import WebSocket from "ws";
@@ -184,6 +184,7 @@ describe("WebSocket cross-user event isolation", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await Promise.all([closeClient(clientA), closeClient(clientB)]);
     await stopServer(server);
   });
@@ -322,7 +323,7 @@ describe("WebSocket cross-user event isolation", () => {
       expect(received).toHaveLength(0);
     });
 
-    it("progress payload shape includes type, streamId, vestedAmount, percentComplete, timestamp", async () => {
+    it("progress payload shape includes type, streamId, vestedAmount, percentComplete, timestamp, sequence", async () => {
       await subscribeToStream(clientA, STREAM_A);
 
       const receivePromise = waitForMessage(clientA, 500);
@@ -336,6 +337,68 @@ describe("WebSocket cross-user event isolation", () => {
       expect(msg).toHaveProperty("percentComplete", 75);
       expect(msg).toHaveProperty("timestamp");
       expect(typeof msg.timestamp).toBe("number");
+      expect(msg).toHaveProperty("sequence", 1);
+    });
+
+    it("orders two updates with the same timestamp by a strictly increasing sequence", async () => {
+      await subscribeToStream(clientA, STREAM_A);
+      vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+
+      const collectPromise = collectMessages(clientA, 300);
+      broadcastStreamProgress(STREAM_A, 100, 10);
+      broadcastStreamProgress(STREAM_A, 250, 25);
+
+      const messages = await collectPromise;
+      expect(messages).toHaveLength(2);
+      expect(messages[0].timestamp).toBe(1_700_000_000_000);
+      expect(messages[1].timestamp).toBe(1_700_000_000_000);
+      expect(messages.map((m) => m.sequence)).toEqual([1, 2]);
+      expect(messages.map((m) => m.percentComplete)).toEqual([10, 25]);
+    });
+
+    it("suppresses regressive progress for the same stream", async () => {
+      await subscribeToStream(clientA, STREAM_A);
+
+      const collectPromise = collectMessages(clientA, 300);
+      expect(broadcastStreamProgress(STREAM_A, 250, 25)).toBe(true);
+      expect(broadcastStreamProgress(STREAM_A, 100, 10)).toBe(false);
+
+      const messages = await collectPromise;
+      expect(messages).toHaveLength(1);
+      expect(messages[0].vestedAmount).toBe(250);
+      expect(messages[0].percentComplete).toBe(25);
+    });
+
+    it("keeps timestamps non-decreasing when the wall clock moves backwards", async () => {
+      await subscribeToStream(clientA, STREAM_A);
+      const now = vi.spyOn(Date, "now");
+
+      const collectPromise = collectMessages(clientA, 300);
+      now.mockReturnValue(2_000);
+      broadcastStreamProgress(STREAM_A, 100, 10);
+      now.mockReturnValue(1_000);
+      broadcastStreamProgress(STREAM_A, 200, 20);
+
+      const messages = await collectPromise;
+      expect(messages).toHaveLength(2);
+      expect(messages.map((m) => m.timestamp)).toEqual([2_000, 2_000]);
+      expect(messages.map((m) => m.sequence)).toEqual([1, 2]);
+    });
+
+    it("tracks progress ordering independently per stream", async () => {
+      await subscribeToStream(clientA, STREAM_A);
+      await subscribeToStream(clientA, STREAM_B);
+
+      const collectPromise = collectMessages(clientA, 300);
+      broadcastStreamProgress(STREAM_A, 500, 50);
+      broadcastStreamProgress(STREAM_B, 10, 1);
+
+      const messages = await collectPromise;
+      expect(messages).toHaveLength(2);
+      expect(messages.map((m) => [m.streamId, m.sequence])).toEqual([
+        [STREAM_A, 1],
+        [STREAM_B, 1],
+      ]);
     });
   });
 

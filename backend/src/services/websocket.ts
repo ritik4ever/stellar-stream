@@ -8,6 +8,21 @@ interface WebSocketMessage {
   vestedAmount?: number;
   percentComplete?: number;
   timestamp?: number;
+  sequence?: number;
+}
+
+interface StreamProgressOrderState {
+  sequence: number;
+  timestamp: number;
+  vestedAmount: number;
+  percentComplete: number;
+}
+
+// Per-stream high-water mark so every subscriber sees one monotonic order.
+const progressOrderByStream = new Map<string, StreamProgressOrderState>();
+
+function resetStreamProgressOrdering(): void {
+  progressOrderByStream.clear();
 }
 
 /**
@@ -24,6 +39,7 @@ interface SubscribedWebSocket extends WebSocket {
 let wss: WebSocketServer | null = null;
 
 export function initWebSocket(server: HttpServer): void {
+  resetStreamProgressOrdering();
   wss = new WebSocketServer({ server, path: "/api/ws" });
 
   wss.on("connection", (ws: WebSocket) => {
@@ -101,17 +117,46 @@ export function broadcastStreamProgress(
   streamId: string,
   vestedAmount: number,
   percentComplete: number,
-): void {
+): boolean {
   if (!wss) {
-    return;
+    return false;
   }
+
+  const previous = progressOrderByStream.get(streamId);
+  if (
+    previous &&
+    (vestedAmount < previous.vestedAmount ||
+      percentComplete < previous.percentComplete)
+  ) {
+    logger.warn(
+      {
+        streamId,
+        previousVestedAmount: previous.vestedAmount,
+        vestedAmount,
+        previousPercentComplete: previous.percentComplete,
+        percentComplete,
+      },
+      "suppressed regressive stream progress broadcast",
+    );
+    return false;
+  }
+
+  const timestamp = Math.max(Date.now(), previous?.timestamp ?? 0);
+  const sequence = (previous?.sequence ?? 0) + 1;
+  progressOrderByStream.set(streamId, {
+    sequence,
+    timestamp,
+    vestedAmount,
+    percentComplete,
+  });
 
   const message: WebSocketMessage = {
     type: "stream_progress",
     streamId,
     vestedAmount,
     percentComplete,
-    timestamp: Date.now(),
+    timestamp,
+    sequence,
   };
 
   const data = JSON.stringify(message);
@@ -129,6 +174,8 @@ export function broadcastStreamProgress(
       });
     }
   });
+
+  return true;
 }
 
 /**

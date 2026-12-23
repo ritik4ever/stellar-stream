@@ -5,7 +5,7 @@ import { logger } from "../logger";
 let broadcasterInterval: NodeJS.Timeout | null = null;
 let broadcasterInFlight = false;
 
-async function runBroadcastCycle(): Promise<void> {
+export async function runBroadcastCycle(): Promise<void> {
   if (broadcasterInFlight) {
     return;
   }

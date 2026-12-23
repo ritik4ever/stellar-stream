@@ -22,6 +22,25 @@ import {
   type OptionalStreamColumn,
 } from "../hooks/useStreamTableColumns";
 import { useWebSocket } from "../hooks/useWebSocket";
+import { isNewerProgressUpdate } from "../utils/progressOrdering";
+
+type StreamProgressMessage = {
+  type: string;
+  streamId?: string;
+  vestedAmount?: number;
+  percentComplete?: number;
+  progress?: Stream["progress"];
+  timestamp?: number;
+  sequence?: number;
+};
+
+type ProgressUpdate = {
+  vestedAmount?: number;
+  percentComplete?: number;
+  progress?: Stream["progress"];
+  timestamp?: number;
+  sequence?: number;
+};
 
 interface StreamsTableProps {
   streams: Stream[];
@@ -121,22 +140,25 @@ export function StreamsTable({
   const sentinelRef = useRef<HTMLDivElement>(null);
   const tableWrapperRef = useRef<HTMLDivElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
-  const [streamProgressUpdates, setStreamProgressUpdates] = useState<Map<string, Stream["progress"]>>(new Map());
+  const [streamProgressUpdates, setStreamProgressUpdates] = useState<Map<string, ProgressUpdate>>(new Map());
 
   const wsUrl = import.meta.env.VITE_WS_URL ?? "";
-  const { readyState } = useWebSocket<{
-    type: string;
-    streamId?: string;
-    progress?: Stream["progress"];
-  }>(wsUrl, {
+  const { readyState } = useWebSocket<StreamProgressMessage>(wsUrl, {
     onMessage: (data) => {
-      if (data.type === "stream_progress" && data.streamId && data.progress) {
-        setStreamProgressUpdates((prev) => {
-          const next = new Map(prev);
-          next.set(data.streamId!, data.progress!);
-          return next;
+      if (data.type !== "stream_progress" || !data.streamId) return;
+      const streamId = data.streamId;
+      setStreamProgressUpdates((prev) => {
+        if (!isNewerProgressUpdate(data, prev.get(streamId))) return prev;
+        const next = new Map(prev);
+        next.set(streamId, {
+          vestedAmount: data.vestedAmount ?? data.progress?.vestedAmount,
+          percentComplete: data.percentComplete ?? data.progress?.percentComplete,
+          progress: data.progress,
+          timestamp: data.timestamp,
+          sequence: data.sequence,
         });
-      }
+        return next;
+      });
     },
   });
 
@@ -185,10 +207,19 @@ export function StreamsTable({
     () =>
       sortedStreams.map((stream) => {
         const progressUpdate = streamProgressUpdates.get(stream.id);
-        if (progressUpdate) {
-          return { ...stream, progress: progressUpdate };
+        if (!progressUpdate) return stream;
+        if (progressUpdate.progress) {
+          return { ...stream, progress: progressUpdate.progress };
         }
-        return stream;
+        return {
+          ...stream,
+          progress: {
+            ...stream.progress,
+            vestedAmount: progressUpdate.vestedAmount ?? stream.progress.vestedAmount,
+            percentComplete:
+              progressUpdate.percentComplete ?? stream.progress.percentComplete,
+          },
+        };
       }),
     [sortedStreams, streamProgressUpdates],
   );
