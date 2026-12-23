@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { getDb } from "./db";
 
 /**
@@ -39,9 +40,22 @@ export interface WebhookHealthCheck {
   pass: boolean;
 }
 
+export type WebhookQueueSnapshotOutcome = "pending" | "committed";
+
 export interface WebhookMonitoringVerdict {
   /** True only when every check passed. */
   pass: boolean;
+  /**
+   * `pending` while any delivery is still in flight; `committed` once every
+   * delivery has reached a terminal state (delivered or dead-lettered).
+   */
+  outcome: WebhookQueueSnapshotOutcome;
+  /**
+   * Redacted reference to the delivery that keeps a snapshot unsettled or
+   * dead-lettered (oldest pending delivery first, else newest dead letter).
+   * Null when every delivery was delivered cleanly.
+   */
+  reference: string | null;
   checks: WebhookHealthCheck[];
   stats: WebhookQueueStats;
 }
@@ -49,6 +63,33 @@ export interface WebhookMonitoringVerdict {
 function toCount(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+/** Stable, non-reversible reference for a webhook delivery or dead letter. */
+export function redactDeliveryRef(rawId: string | number): string {
+  return `wh_${createHash("sha256").update(`webhook-delivery:${rawId}`).digest("hex").slice(0, 12)}`;
+}
+
+function findOutcomeReference(stats: WebhookQueueStats): string | null {
+  const db = getDb();
+  if (stats.pending > 0) {
+    const row = db
+      .prepare(
+        `SELECT id FROM webhook_deliveries
+         WHERE status = 'pending'
+         ORDER BY COALESCE(next_retry_at, 0) ASC, id ASC
+         LIMIT 1`,
+      )
+      .get() as { id: number | string } | undefined;
+    return row ? redactDeliveryRef(row.id) : null;
+  }
+  if (stats.deadLetters > 0) {
+    const row = db
+      .prepare(`SELECT id FROM webhook_dead_letters ORDER BY failed_at DESC, id DESC LIMIT 1`)
+      .get() as { id: number | string } | undefined;
+    return row ? redactDeliveryRef(row.id) : null;
+  }
+  return null;
 }
 
 /**
@@ -145,5 +186,11 @@ export function evaluateWebhookMonitoring(
     });
   }
 
-  return { pass: checks.every((check) => check.pass), checks, stats };
+  return {
+    pass: checks.every((check) => check.pass),
+    outcome: stats.pending > 0 ? "pending" : "committed",
+    reference: findOutcomeReference(stats),
+    checks,
+    stats,
+  };
 }
