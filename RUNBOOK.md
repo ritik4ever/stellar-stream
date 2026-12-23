@@ -620,6 +620,15 @@ The signal collapses the indexer's poll health into three outcomes so the two ca
 (`lag increasing while RPC is healthy` and `RPC rate limit or disconnection`) map to
 an explicit owner action instead of raw counters.
 
+It also returns an `escalation` object with `state` `none` / `pending` / `committed`,
+a redacted poll reference (`ref`, `req_<12 hex>`), the observed lag and threshold, and
+a secret-free `detail`. `pending` means the gap exceeds
+`INDEXER_MONITOR_MAX_LEDGER_LAG` (default `100`) while recovery or catch-up is still
+possible; it clears without an alert if RPC recovers or the checkpoint catches up
+before the escalation is sent. `committed` means the outcome is `blocked` and owner
+action is required. The `indexer_gap_escalation` Prometheus gauge publishes the same
+states as `0=none`, `1=pending`, `2=committed`.
+
 **Outcome meanings:**
 
 | Outcome           | Gauge value | Meaning                                                                                                                                                                           | Owner action                                                                                                                                     |

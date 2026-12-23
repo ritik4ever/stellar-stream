@@ -8,13 +8,15 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockIndexerOutcomeGauge, currentSnapshot } = vi.hoisted(() => ({
+const { mockIndexerOutcomeGauge, mockIndexerGapEscalationGauge, currentSnapshot } = vi.hoisted(() => ({
   mockIndexerOutcomeGauge: { set: vi.fn() },
+  mockIndexerGapEscalationGauge: { set: vi.fn() },
   currentSnapshot: { value: undefined as unknown },
 }));
 
 vi.mock("./metrics", () => ({
   indexerOutcome: mockIndexerOutcomeGauge,
+  indexerGapEscalation: mockIndexerGapEscalationGauge,
 }));
 
 vi.mock("./indexer", () => ({
@@ -23,11 +25,13 @@ vi.mock("./indexer", () => ({
 }));
 
 import {
+  INDEXER_GAP_ESCALATION_CODES,
   INDEXER_OUTCOME_CODES,
   classifyIndexerOutcome,
   getIndexerOutcomeSignal,
   refreshIndexerMetrics,
 } from "./indexerMonitor";
+import { redactRequestRef } from "./counterSource";
 import type { IndexerMonitoringSnapshot } from "./indexer";
 
 function makeSnapshot(
@@ -176,6 +180,111 @@ describe("classifyIndexerOutcome", () => {
   });
 });
 
+describe("classifyGapEscalation via IndexerOutcomeSignal", () => {
+  it("reports no escalation when lag is within the threshold", () => {
+    const signal = classifyIndexerOutcome(makeSnapshot({ ledgerLag: 4 }));
+
+    expect(signal.escalation.state).toBe("none");
+    expect(signal.escalation.ref).toBeNull();
+    expect(signal.escalation.ledgerLag).toBe(4);
+    expect(signal.escalation.threshold).toBe(100);
+  });
+
+  it("reports a pending escalation with a redacted request reference while RPC is recovering", () => {
+    const signal = classifyIndexerOutcome(
+      makeSnapshot({
+        circuitState: "HALF_OPEN",
+        consecutiveFailures: 5,
+        lastFailureKind: "disconnected",
+        ledgerLag: 150,
+        pollCycleId: 42,
+      }),
+    );
+
+    expect(signal.outcome).toBe("transient_delay");
+    expect(signal.escalation.state).toBe("pending");
+    expect(signal.escalation.ref).toBe(redactRequestRef(42));
+    expect(signal.escalation.ref).toMatch(/^req_[0-9a-f]{12}$/);
+    expect(signal.escalation.ref).not.toContain("42");
+    expect(signal.escalation.detail).toMatch(/pending/i);
+    expect(signal.escalation.detail).toMatch(/RPC is recovering/i);
+    expect(signal.escalation.detail).toMatch(/clears without an alert/i);
+  });
+
+  it("keeps a large gap pending (not blocked) while RPC is healthy but behind", () => {
+    const signal = classifyIndexerOutcome(
+      makeSnapshot({ ledgerLag: 250, pollCycleId: 7 }),
+    );
+
+    expect(signal.outcome).toBe("success");
+    expect(signal.escalation.state).toBe("pending");
+    expect(signal.escalation.ref).toBe(redactRequestRef(7));
+    expect(signal.escalation.detail).toMatch(/pending/i);
+  });
+
+  it("reports a committed escalation with a redacted request reference when blocked", () => {
+    const signal = classifyIndexerOutcome(
+      makeSnapshot({
+        circuitState: "OPEN",
+        consecutiveFailures: 5,
+        lastFailureKind: "disconnected",
+        ledgerLag: 150,
+        pollCycleId: 99,
+      }),
+    );
+
+    expect(signal.outcome).toBe("blocked");
+    expect(signal.escalation.state).toBe("committed");
+    expect(signal.escalation.ref).toBe(redactRequestRef(99));
+    expect(signal.escalation.detail).toMatch(/committed/i);
+    expect(signal.escalation.detail).toMatch(/owner action/i);
+  });
+
+  it("reports a committed escalation when work is outstanding with no RPC configured", () => {
+    const signal = classifyIndexerOutcome(
+      makeSnapshot({
+        rpcConfigured: false,
+        latestLedger: null,
+        ledgerLag: 7,
+        pollCycleId: 0,
+      }),
+    );
+
+    expect(signal.escalation.state).toBe("committed");
+    expect(signal.escalation.ref).toBeNull();
+    expect(signal.escalation.detail).toMatch(/reference unavailable/i);
+  });
+
+  it("honours the INDEXER_MONITOR_MAX_LEDGER_LAG threshold", () => {
+    const signal = classifyIndexerOutcome(
+      makeSnapshot({ ledgerLag: 30, pollCycleId: 3 }),
+      25,
+    );
+
+    expect(signal.escalation.state).toBe("pending");
+    expect(signal.escalation.threshold).toBe(25);
+  });
+
+  it("never leaks raw request identifiers or hostile extras", () => {
+    const signal = classifyIndexerOutcome(
+      makeSnapshot({
+        circuitState: "OPEN",
+        consecutiveFailures: 5,
+        lastFailureKind: "disconnected",
+        ledgerLag: 500,
+        pollCycleId: 123456,
+        rpcUrl: "https://rpc.internal.example/SECRET",
+        lastErrorMessage: "ECONNREFUSED 10.0.0.1",
+      }),
+    );
+
+    const serialized = JSON.stringify(signal.escalation);
+    expect(serialized).not.toMatch(/123456/);
+    expect(serialized).not.toMatch(/https?:\/\//);
+    expect(serialized).not.toMatch(/secret|econnrefused|10\.0\.0\.1/i);
+  });
+});
+
 describe("getIndexerOutcomeSignal", () => {
   it("classifies the live indexer snapshot", () => {
     currentSnapshot.value = makeSnapshot({
@@ -214,6 +323,31 @@ describe("refreshIndexerMetrics", () => {
     expect(signal.outcome).toBe("blocked");
     expect(mockIndexerOutcomeGauge.set).toHaveBeenCalledWith(
       INDEXER_OUTCOME_CODES.blocked,
+    );
+    expect(mockIndexerGapEscalationGauge.set).toHaveBeenCalledWith(
+      INDEXER_GAP_ESCALATION_CODES.committed,
+    );
+  });
+
+  it("publishes pending when a large gap is observed before an alert commits", () => {
+    currentSnapshot.value = makeSnapshot({
+      ledgerLag: 200,
+      pollCycleId: 12,
+    });
+
+    const signal = refreshIndexerMetrics();
+
+    expect(signal.escalation.state).toBe("pending");
+    expect(mockIndexerGapEscalationGauge.set).toHaveBeenCalledWith(
+      INDEXER_GAP_ESCALATION_CODES.pending,
+    );
+  });
+
+  it("publishes none when no gap escalation exists", () => {
+    refreshIndexerMetrics();
+
+    expect(mockIndexerGapEscalationGauge.set).toHaveBeenCalledWith(
+      INDEXER_GAP_ESCALATION_CODES.none,
     );
   });
 });

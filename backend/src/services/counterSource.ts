@@ -186,6 +186,15 @@ export function redactEventRef(rawEventId: string): string {
   return `evt_${createHash("sha256").update(rawEventId).digest("hex").slice(0, 12)}`;
 }
 
+/**
+ * Stable, non-reversible reference for an indexer poll request. Lets an
+ * operator cite the poll that raised an alert without publishing its internal
+ * cycle id.
+ */
+export function redactRequestRef(rawRequestId: string | number): string {
+  return `req_${createHash("sha256").update(String(rawRequestId)).digest("hex").slice(0, 12)}`;
+}
+
 // ─── Counted-event ledger ────────────────────────────────────────────────────
 
 export type CountedEventState = "pending" | "committed";

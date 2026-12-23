@@ -15,8 +15,8 @@ Two monitoring surfaces expose the indexer's health at runtime:
 
 | Surface | Description |
 |---|---|
-| `GET /api/indexer/monitoring` | Auth-protected REST endpoint.  Returns `outcome`, `outcomeCode`, `detail`, and the full `state` snapshot. |
-| Prometheus scrape (`/metrics`) | `indexer_outcome` gauge (0/1/2), `indexer_circuit_state` gauge (0/1/2), `indexer_ledger_lag` gauge, and supporting counters. |
+| `GET /api/indexer/monitoring` | Auth-protected REST endpoint.  Returns `outcome`, `outcomeCode`, `detail`, `escalation`, and the full `state` snapshot. |
+| Prometheus scrape (`/metrics`) | `indexer_outcome` gauge (0/1/2), `indexer_gap_escalation` gauge (0/1/2), `indexer_circuit_state` gauge (0/1/2), `indexer_ledger_lag` gauge, and supporting counters. |
 
 Both surfaces are derived from `IndexerMonitoringSnapshot` in
 `backend/src/services/indexer.ts` and classified by
@@ -29,6 +29,25 @@ Both surfaces are derived from `IndexerMonitoringSnapshot` in
 | `success` | 0 | Circuit CLOSED, polls completing, no owner action needed. |
 | `transient_delay` | 1 | A poll failed but the retry budget is intact, or a half-open recovery probe is in flight.  Self-healing; no owner action needed. |
 | `blocked` | 2 | Retry budget exhausted (circuit OPEN) or work outstanding with no RPC configured.  Owner action required. |
+
+### Gap escalation outcome
+
+Each outcome signal also carries an `escalation` object that distinguishes a
+pending gap from a committed one without changing the outcome classification:
+
+| Field | Meaning |
+|---|---|
+| `state` | `none` (lag within threshold), `pending` (gap above threshold, alert not yet committed; clears if RPC recovers or the checkpoint catches up first), or `committed` (outcome is `blocked`; owner action is required). |
+| `ref` | Redacted poll reference (`req_<12 hex>`, derived from `pollCycleId`) for the poll that observed the gap, or `null` when no poll cycle has run. Never the raw cycle id. |
+| `ledgerLag` / `threshold` | Observed lag and the effective `INDEXER_MONITOR_MAX_LEDGER_LAG` threshold (default `100`). |
+| `detail` | Secret-free explanation of why the escalation is pending, committed, or absent. |
+
+The Prometheus `indexer_gap_escalation` gauge publishes the same three states as
+`0=none`, `1=pending`, `2=committed`. A large lag while RPC is healthy stays
+`outcome: "success"` (see Scenario A) but reports `escalation.state: "pending"`
+until the checkpoint catches up; a HALF_OPEN probe recovering with lag above the
+threshold is `pending`; an OPEN circuit or unconfigured outstanding work is
+`committed`.
 
 ---
 
@@ -46,6 +65,7 @@ export interface IndexerMonitoringSnapshot {
   circuitState: CircuitState;      // CLOSED | HALF_OPEN | OPEN
   lastFailureKind: IndexerRpcFailureKind | null;  // rate_limited | disconnected | provider_error | unknown
   pollInFlight: boolean;
+  pollCycleId?: number;            // raw id; exposed as a redacted `req_...` ref
 }
 ```
 
@@ -207,7 +227,7 @@ hardcoded in the `CircuitBreaker` constructor in `indexer.ts`.
 | File | Role |
 |---|---|
 | `backend/src/services/indexer.ts` | Polling loop, `CircuitBreaker`, `classifyRpcFailure`, `getIndexerMonitoringSnapshot`, checkpoint persistence |
-| `backend/src/services/indexerMonitor.ts` | `classifyIndexerOutcome`, `refreshIndexerMetrics`, outcome types and codes |
+| `backend/src/services/indexerMonitor.ts` | `classifyIndexerOutcome`, `classifyGapEscalation`, `refreshIndexerMetrics`, outcome and escalation types/codes |
 | `backend/src/services/metrics.ts` | Prometheus gauge/counter definitions |
 | `backend/src/services/indexer.monitoring.test.ts` | Reproducible tests for Scenario A and Scenario B (this document's acceptance criteria) |
 | `backend/src/services/indexer.test.ts` | Unit tests: event processing, checkpoint, pagination, fallback, error handling, monitoring snapshot |
@@ -223,7 +243,7 @@ The following optional settings are validated during startup in `backend/src/con
 
 | Setting | Default | Validation | Use |
 | --- | ---: | --- | --- |
-| `INDEXER_MONITOR_MAX_LEDGER_LAG` | `100` | non-negative integer | Operational threshold for alerting on sustained ledger lag while RPC remains healthy. |
+| `INDEXER_MONITOR_MAX_LEDGER_LAG` | `100` | non-negative integer | Threshold for surfacing a pending gap escalation and alerting on sustained ledger lag while RPC remains healthy. |
 | `INDEXER_MONITOR_MAX_CONSECUTIVE_ERRORS` | `5` | positive integer | Operational threshold aligned with the circuit-breaker failure budget. |
 
 Invalid values fail before the service starts, with the environment variable name and a non-sensitive validation message.

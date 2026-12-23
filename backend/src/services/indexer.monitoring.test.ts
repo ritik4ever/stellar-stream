@@ -37,6 +37,7 @@ vi.mock("./metrics", () => ({
   indexerErrorsTotal: { inc: vi.fn() },
   indexerCircuitState: { set: vi.fn() },
   indexerOutcome: { set: vi.fn() },
+  indexerGapEscalation: { set: vi.fn() },
   indexerEventsDedupedTotal: { inc: vi.fn() },
   indexerPollDurationMs: { set: vi.fn() },
 }));
@@ -331,7 +332,7 @@ describe("Scenario B1 — transient RPC rate limit (budget intact)", () => {
   it("classifies a single rate-limited poll as transient_delay while the circuit stays closed", async () => {
     const cid = nextContractId();
     setupDb(1000);
-    mockGetLatestLedger.mockResolvedValue({ sequence: 1050 });
+    mockGetLatestLedger.mockResolvedValue({ sequence: 1150 });
     mockGetEvents.mockRejectedValue(
       Object.assign(new Error("429 Too Many Requests"), { status: 429 }),
     );
@@ -351,6 +352,9 @@ describe("Scenario B1 — transient RPC rate limit (budget intact)", () => {
     expect(signal.detail).toMatch(/rate limit/i);
     expect(signal.detail).toMatch(/retry budget is intact/i);
     expect(signal.detail).toMatch(/owner action: none/i);
+    expect(signal.escalation.state).toBe("pending");
+    expect(signal.escalation.ledgerLag).toBe(150);
+    expect(signal.escalation.ref).toMatch(/^req_[0-9a-f]{12}$/);
   });
 
   it("classifies multiple disconnection failures (below threshold) as transient_delay", async () => {
@@ -440,6 +444,8 @@ describe("Scenario B2 — exhausted retry budget (circuit open)", () => {
     expect(signal.outcomeCode).toBe(INDEXER_OUTCOME_CODES.blocked);
     expect(signal.detail).toMatch(/owner action/i);
     expect(signal.detail).toMatch(/verify rpc availability/i);
+    expect(signal.escalation.state).toBe("committed");
+    expect(signal.escalation.ref).toMatch(/^req_[0-9a-f]{12}$/);
   });
 
   it("reports blocked once the circuit opens after 5 consecutive rate-limit failures", async () => {
