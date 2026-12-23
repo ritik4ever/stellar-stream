@@ -15,6 +15,11 @@ const { mockIndexerOutcomeGauge, currentSnapshot } = vi.hoisted(() => ({
 
 vi.mock("./metrics", () => ({
   indexerOutcome: mockIndexerOutcomeGauge,
+  indexerGapEscalated: { set: vi.fn() },
+  indexerGapAlertThreshold: { set: vi.fn() },
+  lastIndexedLedger: { set: vi.fn() },
+  indexerLatestLedger: { set: vi.fn() },
+  indexerLedgerLag: { set: vi.fn() },
 }));
 
 vi.mock("./indexer", () => ({

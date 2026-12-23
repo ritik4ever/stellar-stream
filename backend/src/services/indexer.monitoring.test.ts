@@ -37,6 +37,8 @@ vi.mock("./metrics", () => ({
   indexerErrorsTotal: { inc: vi.fn() },
   indexerCircuitState: { set: vi.fn() },
   indexerOutcome: { set: vi.fn() },
+  indexerGapEscalated: { set: vi.fn() },
+  indexerGapAlertThreshold: { set: vi.fn() },
   indexerEventsDedupedTotal: { inc: vi.fn() },
   indexerPollDurationMs: { set: vi.fn() },
 }));

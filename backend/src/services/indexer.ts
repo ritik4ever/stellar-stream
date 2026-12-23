@@ -249,16 +249,35 @@ export interface IndexerMonitoringSnapshot {
   pollCycleId?: number;
 }
 
+/**
+ * Unindexed ledger gap: `max(0, head - checkpoint)`, or 0 before any RPC head
+ * has been observed. The snapshot and the Prometheus gauges both use this one
+ * definition so every consumer sees the same gap (SSB-2026-476).
+ */
+function currentLedgerLag(): number {
+  return lastObservedLedger === null ? 0 : Math.max(0, lastObservedLedger - lastProcessedLedger);
+}
+
+/**
+ * Publishes checkpoint, head and gap together, from the same module state the
+ * snapshot reads, so the gauges never show a gap computed from a stale head or
+ * checkpoint.
+ */
+function publishLedgerGauges(): void {
+  lastIndexedLedger.set(lastProcessedLedger);
+  if (lastObservedLedger !== null) {
+    indexerLatestLedger.set(lastObservedLedger);
+  }
+  indexerLedgerLag.set(currentLedgerLag());
+}
+
 export function getIndexerMonitoringSnapshot(): IndexerMonitoringSnapshot {
   const latestLedger = lastObservedLedger;
   return {
     rpcConfigured: Boolean(rpcServer && contractId),
     latestLedger,
     indexedLedger: lastProcessedLedger,
-    ledgerLag:
-      latestLedger === null
-        ? 0
-        : Math.max(0, latestLedger - lastProcessedLedger),
+    ledgerLag: currentLedgerLag(),
     consecutiveFailures: circuitBreaker.getFailureCount(),
     failureThreshold: circuitBreaker.getFailureThreshold(),
     circuitState: circuitBreaker.getState(),
@@ -381,7 +400,9 @@ export function initIndexer(
     logger.info({ lastProcessedLedger: indexerStartLedger }, "applied INDEXER_START_LEDGER override to checkpoint");
   }
 
-  lastIndexedLedger.set(lastProcessedLedger);
+  // Checkpoint, head and gap move together; a re-init must not leave a gap
+  // gauge computed from the previous checkpoint.
+  publishLedgerGauges();
 }
 
 function ensureIndexerCursorTable(db: any): void {
@@ -469,9 +490,11 @@ async function indexEvents(): Promise<void> {
     const db = getDb();
     const latestLedger = await rpcServer.getLatestLedger();
     const currentLedger = latestLedger.sequence;
-    lastObservedLedger = currentLedger;
-    indexerLatestLedger.set(currentLedger);
-    indexerLedgerLag.set(Math.max(0, currentLedger - lastProcessedLedger));
+    // `latestLedger` is documented as the highest ledger observed: a lagging
+    // RPC response (or failover node) must not move the head backwards below
+    // a checkpoint that was already confirmed.
+    lastObservedLedger = Math.max(lastObservedLedger ?? 0, currentLedger);
+    publishLedgerGauges();
 
     if (currentLedger <= lastProcessedLedger) {
       const durationMs = Date.now() - pollStartMs;
@@ -596,8 +619,7 @@ async function indexEventsWithFallback(db: any, currentLedger: number, currentPo
 
   saveCheckpoint(db, currentLedger);
   lastProcessedLedger = currentLedger;
-  lastIndexedLedger.set(lastProcessedLedger);
-  indexerLedgerLag.set(Math.max(0, currentLedger - lastProcessedLedger));
+  publishLedgerGauges();
   ledgersScannedTotal.inc(lastProcessedLedger - startLedgerForMetrics);
 
   const durationMs = Date.now() - pollStartMs;
@@ -729,8 +751,13 @@ if (pageDeduped > 0) indexerEventsDedupedTotal.inc(pageDeduped);
   const checkpoint = Math.max(currentLedger, maxLedgerSeen);
   saveCheckpoint(db, checkpoint);
   lastProcessedLedger = checkpoint;
-  lastIndexedLedger.set(lastProcessedLedger);
-  indexerLedgerLag.set(Math.max(0, currentLedger - lastProcessedLedger));
+  // An event seen past the polled head proves the chain reached that ledger.
+  // Advance the observed head with it so no consumer ever sees the checkpoint
+  // ahead of the head (a negative gap clamped to 0 with inconsistent ledgers).
+  if (lastObservedLedger === null || checkpoint > lastObservedLedger) {
+    lastObservedLedger = checkpoint;
+  }
+  publishLedgerGauges();
   ledgersScannedTotal.inc(lastProcessedLedger - startLedgerForMetrics);
 
   const durationMs = Date.now() - pollStartMs;

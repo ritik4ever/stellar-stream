@@ -223,7 +223,46 @@ The following optional settings are validated during startup in `backend/src/con
 
 | Setting | Default | Validation | Use |
 | --- | ---: | --- | --- |
-| `INDEXER_MONITOR_MAX_LEDGER_LAG` | `100` | non-negative integer | Operational threshold for alerting on sustained ledger lag while RPC remains healthy. |
+| `INDEXER_MONITOR_MAX_LEDGER_LAG` | `100` | non-negative integer | Largest tolerated unindexed-ledger gap. A larger gap sets `gap.escalated` / `indexer_gap_escalated` (see "Gap escalation state" below). |
 | `INDEXER_MONITOR_MAX_CONSECUTIVE_ERRORS` | `5` | positive integer | Operational threshold aligned with the circuit-breaker failure budget. |
 
 Invalid values fail before the service starts, with the environment variable name and a non-sensitive validation message.
+
+## Gap escalation state (SSB-2026-476)
+
+Every consumer of the indexer gap reads it from one `IndexerMonitoringSnapshot`,
+so they always agree on the **current gap** and the **last indexed ledger**:
+
+| Consumer | Last indexed ledger | Current gap | Escalation |
+| --- | --- | --- | --- |
+| `GET /api/indexer/monitoring` | `state.indexedLedger`, `gap.lastIndexedLedger` | `state.ledgerLag`, `gap.currentGap` | `gap.escalated`, `gap.alertThreshold` |
+| Prometheus (`/metrics`) | `last_indexed_ledger` | `indexer_ledger_lag` | `indexer_gap_escalated` (0/1), `indexer_gap_alert_threshold` |
+| Outcome `detail` | quoted when escalated | quoted when escalated | "Gap escalation: …" sentence |
+
+The gap is `max(0, latestLedger - indexedLedger)`, and 0 before any RPC head
+has been observed. The indexer publishes checkpoint, head and gap together
+whenever any of them changes (init, each poll's head read, each checkpoint
+write), and `refreshIndexerMetrics()` republishes all of them from the same
+snapshot on every scrape. If a poll processes an event at a ledger past the
+head it read, the observed head advances with the checkpoint, so the
+checkpoint is never reported ahead of the head.
+
+### Missing ledger at the alert threshold
+
+`INDEXER_MONITOR_MAX_LEDGER_LAG` (default `100`) is the largest **tolerated**
+gap:
+
+| Current gap (threshold 100) | `gap.escalated` | `indexer_gap_escalated` |
+| ---: | --- | ---: |
+| 0–99 | `false` | 0 |
+| 100 (exactly at the threshold) | `false` | 0 |
+| 101 (one more missing ledger) | `true` | 1 |
+| any, before the first RPC head | `false` | 0 |
+
+With a threshold of `0`, any missing ledger escalates.
+
+Escalation does **not** change `outcome`: lag with healthy RPC remains `success`
+(Scenario A), and an open circuit remains `blocked`. It is the signal to alert
+on for a sustained backlog, for example `indexer_gap_escalated == 1 for 10m`.
+
+Tests: `backend/src/services/indexer.gapEscalation.test.ts`.

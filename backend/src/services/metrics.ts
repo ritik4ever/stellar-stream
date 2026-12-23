@@ -103,6 +103,18 @@ export const indexerOutcome = new Gauge({
   registers: [register],
 });
 
+export const indexerGapEscalated = new Gauge({
+  name: "indexer_gap_escalated",
+  help: "1 when the unindexed ledger gap exceeds the alert threshold (indexer_gap_alert_threshold), else 0",
+  registers: [register],
+});
+
+export const indexerGapAlertThreshold = new Gauge({
+  name: "indexer_gap_alert_threshold",
+  help: "Largest unindexed ledger gap tolerated before indexer_gap_escalated becomes 1 (INDEXER_MONITOR_MAX_LEDGER_LAG)",
+  registers: [register],
+});
+
 export const indexerEventsDedupedTotal = new Counter({
   name: "indexer_events_deduped_total",
   help: "Total number of contract events skipped by INSERT OR IGNORE because they were already present (replayed pages or restart recovery)",
