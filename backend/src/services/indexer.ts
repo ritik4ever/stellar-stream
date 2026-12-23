@@ -21,6 +21,11 @@ import {
   type IndexerPollOutcome,
 } from "./metrics";
 import { logger } from "../logger";
+import {
+  deliverPendingGapEscalations,
+  ensureGapEscalationTable,
+  observeIndexerGapEscalation,
+} from "./indexerGapEscalation";
 
 const FALLBACK_POLLING_ENABLED = process.env.INDEXER_FALLBACK_POLLING_ENABLED === "true";
 const FALLBACK_POLL_INTERVAL_MS = Number(process.env.INDEXER_FALLBACK_POLL_INTERVAL_MS ?? 10000);
@@ -374,7 +379,15 @@ export function initIndexer(
 
   const db = getDb();
   ensureIndexerCursorTable(db);
+  ensureGapEscalationTable(db);
   loadCheckpoint(db);
+  // Recover escalations committed before an interruption instead of waiting
+  // for the gap to reappear (RPC may already have recovered by now).
+  try {
+    deliverPendingGapEscalations(db);
+  } catch (err) {
+    logger.warn({ err }, "failed to deliver recovered indexer gap escalations");
+  }
 
   if (indexerStartLedger !== null && indexerStartLedger > 0) {
     lastProcessedLedger = Math.max(0, indexerStartLedger - 1);
@@ -447,6 +460,22 @@ export function resetIndexerState(): void {
   circuitBreaker.reset();
 }
 
+function recordGapStateSafely(db: any): void {
+  try {
+    observeIndexerGapEscalation(db, getIndexerMonitoringSnapshot());
+  } catch (err) {
+    logger.warn({ err }, "failed to record indexer gap escalation state");
+  }
+}
+
+function deliverGapEscalationsSafely(db: any): void {
+  try {
+    deliverPendingGapEscalations(db);
+  } catch (err) {
+    logger.warn({ err }, "failed to deliver indexer gap escalations");
+  }
+}
+
 async function indexEvents(): Promise<void> {
   if (!rpcServer || !contractId) {
     return;
@@ -458,15 +487,25 @@ async function indexEvents(): Promise<void> {
 
   const state = circuitBreaker.getState();
   if (state === CircuitState.OPEN) {
+    // Keep recovering a pending alert even while polling is short-circuited.
+    try {
+      deliverGapEscalationsSafely(getDb());
+    } catch (err) {
+      logger.warn({ err }, "failed to open database for indexer gap escalations");
+    }
     return;
   }
 
   isIndexing = true;
   const currentPollCycleId = ++pollCycleId;
   const pollStartMs = Date.now();
+  let db: any;
 
   try {
-    const db = getDb();
+    db = getDb();
+    // A pending escalation is delivered before the next RPC call, so RPC
+    // recovering first cannot suppress an alert that was already recorded.
+    deliverGapEscalationsSafely(db);
     const latestLedger = await rpcServer.getLatestLedger();
     const currentLedger = latestLedger.sequence;
     lastObservedLedger = currentLedger;
@@ -489,6 +528,7 @@ async function indexEvents(): Promise<void> {
         "indexer poll: no new ledgers (normal empty)",
       );
       recordPollSuccess();
+      recordGapStateSafely(db);
       return;
     }
 
@@ -530,6 +570,7 @@ async function indexEvents(): Promise<void> {
     }
 
     recordPollSuccess();
+    recordGapStateSafely(db);
   } catch (err) {
     const durationMs = Date.now() - pollStartMs;
     lastPollOutcome = "rpc_error";
@@ -538,6 +579,7 @@ async function indexEvents(): Promise<void> {
     circuitBreaker.onFailure();
     lastFailureKind = classifyRpcFailure(err);
     indexerErrorsTotal.inc();
+    if (db) recordGapStateSafely(db);
     logger.error(
       {
         pollCycleId: currentPollCycleId,

@@ -5,6 +5,21 @@ import {
   type IndexerMonitoringSnapshot,
   type IndexerRpcFailureKind,
 } from "./indexer";
+import {
+  getActiveGapEscalation,
+  type IndexerGapEscalation,
+} from "./indexerGapEscalation";
+
+export {
+  deliverPendingGapEscalations,
+  ensureGapEscalationTable,
+  getActiveGapEscalation,
+  getGapEscalationThreshold,
+  observeIndexerGapEscalation,
+  type GapEscalationAlert,
+  type GapEscalationStatus,
+  type IndexerGapEscalation,
+} from "./indexerGapEscalation";
 
 /**
  * Coarse, secret-free monitoring outcome for the event indexer.
@@ -43,6 +58,12 @@ export interface IndexerOutcomeSignal {
    */
   detail: string;
   state: IndexerMonitoringSnapshot;
+  /**
+   * Active durable gap escalation, if one is pending delivery or was delivered
+   * while the gap is still unresolved. Carries only ledgers and a redacted
+   * reference so it is safe to log, scrape, and expose on the status endpoint.
+   */
+  gapEscalation: IndexerGapEscalation | null;
 }
 
 /**
@@ -128,6 +149,7 @@ export function classifyIndexerOutcome(
     outcomeCode: INDEXER_OUTCOME_CODES[outcome],
     detail,
     state: snapshot,
+    gapEscalation: null,
   };
 }
 
@@ -135,7 +157,8 @@ export function classifyIndexerOutcome(
 export function getIndexerOutcomeSignal(
   snapshot: IndexerMonitoringSnapshot = getIndexerMonitoringSnapshot(),
 ): IndexerOutcomeSignal {
-  return classifyIndexerOutcome(snapshot);
+  const signal = classifyIndexerOutcome(snapshot);
+  return { ...signal, gapEscalation: getActiveGapEscalation() };
 }
 
 /**
