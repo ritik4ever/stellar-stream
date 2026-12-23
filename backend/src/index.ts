@@ -2508,6 +2508,7 @@ app.get(
         outcome: signal.outcome,
         outcomeCode: signal.outcomeCode,
         detail: signal.detail,
+        escalation: signal.escalation,
         state: signal.state,
         counters,
       });

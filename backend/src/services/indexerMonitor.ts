@@ -1,4 +1,8 @@
-import { indexerOutcome as indexerOutcomeGauge } from "./metrics";
+import {
+  indexerGapEscalation as indexerGapEscalationGauge,
+  indexerOutcome as indexerOutcomeGauge,
+} from "./metrics";
+import { redactRequestRef } from "./counterSource";
 import {
   CircuitState,
   getIndexerMonitoringSnapshot,
@@ -32,6 +36,36 @@ export const INDEXER_OUTCOME_CODES: Record<IndexerMonitoringOutcome, number> = {
   blocked: 2,
 };
 
+/**
+ * Progress of a ledger-gap escalation. `pending` means the gap was observed but
+ * the indexer may still recover before an alert commits; `committed` means the
+ * outcome is blocked and an owner is needed. `none` means no escalation.
+ */
+export type IndexerGapEscalationState = "none" | "pending" | "committed";
+
+export const INDEXER_GAP_ESCALATION_CODES: Record<
+  IndexerGapEscalationState,
+  number
+> = {
+  none: 0,
+  pending: 1,
+  committed: 2,
+};
+
+export const DEFAULT_INDEXER_GAP_THRESHOLD = 100;
+
+export interface IndexerGapEscalation {
+  state: IndexerGapEscalationState;
+  /**
+   * Redacted reference to the poll that observed the gap, or null when no poll
+   * cycle has run yet. Safe to paste into an incident channel.
+   */
+  ref: string | null;
+  ledgerLag: number;
+  threshold: number;
+  detail: string;
+}
+
 export interface IndexerOutcomeSignal {
   outcome: IndexerMonitoringOutcome;
   outcomeCode: number;
@@ -42,7 +76,79 @@ export interface IndexerOutcomeSignal {
    * channel.
    */
   detail: string;
+  /** Pending vs committed state of any ledger-gap escalation. */
+  escalation: IndexerGapEscalation;
   state: IndexerMonitoringSnapshot;
+}
+
+/** Current `INDEXER_MONITOR_MAX_LEDGER_LAG`, falling back to the documented default. */
+export function getIndexerGapThreshold(): number {
+  const raw = process.env.INDEXER_MONITOR_MAX_LEDGER_LAG;
+  const parsed = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
+  return Number.isInteger(parsed) && parsed >= 0
+    ? parsed
+    : DEFAULT_INDEXER_GAP_THRESHOLD;
+}
+
+/**
+ * Classifies the escalation state for a snapshot. The outcome classification is
+ * untouched: a large gap while RPC is healthy still reports `success`, but the
+ * escalation surfaces as `pending` (recoverable, alert not yet committed) so an
+ * operator can tell it apart from the `committed` state of a blocked indexer.
+ */
+export function classifyGapEscalation(
+  outcome: IndexerMonitoringOutcome,
+  snapshot: IndexerMonitoringSnapshot,
+  threshold: number = getIndexerGapThreshold(),
+): IndexerGapEscalation {
+  const ledgerLag = snapshot.ledgerLag;
+  const ref =
+    typeof snapshot.pollCycleId === "number" && snapshot.pollCycleId > 0
+      ? redactRequestRef(snapshot.pollCycleId)
+      : null;
+
+  if (outcome === "blocked") {
+    return {
+      state: "committed",
+      ref,
+      ledgerLag,
+      threshold,
+      detail:
+        `Ledger gap escalation committed (reference ${ref ?? "unavailable"}): ` +
+        `the indexer outcome is blocked, so this gap requires owner action.`,
+    };
+  }
+
+  if (ledgerLag > threshold) {
+    const recovering =
+      snapshot.circuitState === CircuitState.HALF_OPEN ||
+      snapshot.consecutiveFailures > 0;
+    return {
+      state: "pending",
+      ref,
+      ledgerLag,
+      threshold,
+      detail: recovering
+        ? `Ledger gap escalation pending (reference ${ref ?? "unavailable"}): ` +
+          `RPC is recovering with ${ledgerLag} ledger(s) behind, above the ` +
+          `${threshold}-ledger threshold. It clears without an alert if the ` +
+          `next probe succeeds before the escalation is sent.`
+        : `Ledger gap escalation pending (reference ${ref ?? "unavailable"}): ` +
+          `${ledgerLag} ledger(s) behind, above the ${threshold}-ledger threshold. ` +
+          `It clears without an alert if the checkpoint catches up before the ` +
+          `escalation is sent.`,
+    };
+  }
+
+  return {
+    state: "none",
+    ref: null,
+    ledgerLag,
+    threshold,
+    detail:
+      `No ledger gap escalation: ${ledgerLag} ledger(s) behind is within the ` +
+      `${threshold}-ledger threshold.`,
+  };
 }
 
 /**
@@ -73,6 +179,7 @@ function describeFailureKind(kind: IndexerRpcFailureKind | null): string {
  */
 export function classifyIndexerOutcome(
   snapshot: IndexerMonitoringSnapshot,
+  gapThreshold: number = getIndexerGapThreshold(),
 ): IndexerOutcomeSignal {
   let outcome: IndexerMonitoringOutcome;
   let detail: string;
@@ -127,6 +234,7 @@ export function classifyIndexerOutcome(
     outcome,
     outcomeCode: INDEXER_OUTCOME_CODES[outcome],
     detail,
+    escalation: classifyGapEscalation(outcome, snapshot, gapThreshold),
     state: snapshot,
   };
 }
@@ -147,5 +255,8 @@ export function refreshIndexerMetrics(
 ): IndexerOutcomeSignal {
   const signal = getIndexerOutcomeSignal(snapshot);
   indexerOutcomeGauge.set(signal.outcomeCode);
+  indexerGapEscalationGauge.set(
+    INDEXER_GAP_ESCALATION_CODES[signal.escalation.state],
+  );
   return signal;
 }

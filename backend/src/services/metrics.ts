@@ -103,6 +103,12 @@ export const indexerOutcome = new Gauge({
   registers: [register],
 });
 
+export const indexerGapEscalation = new Gauge({
+  name: "indexer_gap_escalation",
+  help: "Ledger gap escalation: 0=none, 1=pending, 2=committed",
+  registers: [register],
+});
+
 export const indexerEventsDedupedTotal = new Counter({
   name: "indexer_events_deduped_total",
   help: "Total number of contract events skipped by INSERT OR IGNORE because they were already present (replayed pages or restart recovery)",

@@ -9,6 +9,7 @@ import {
   getCounterSource,
   processCounterSource,
   redactEventRef,
+  redactRequestRef,
   type CounterSample,
 } from "./counterSource";
 
@@ -169,6 +170,18 @@ describe("redactEventRef", () => {
   it("does not contain the raw id", () => {
     const raw = "0000000123456-0000000001";
     expect(redactEventRef(raw)).not.toContain("123456");
+  });
+});
+
+describe("redactRequestRef", () => {
+  it("is stable, short and prefixed for numeric and string request ids", () => {
+    expect(redactRequestRef(42)).toMatch(/^req_[0-9a-f]{12}$/);
+    expect(redactRequestRef(42)).toBe(redactRequestRef("42"));
+    expect(redactRequestRef(42)).not.toBe(redactRequestRef(43));
+  });
+
+  it("does not contain the raw request id", () => {
+    expect(redactRequestRef(123456)).not.toContain("123456");
   });
 });
 
