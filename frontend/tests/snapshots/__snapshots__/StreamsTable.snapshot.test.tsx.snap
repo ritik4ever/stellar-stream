@@ -206,6 +206,13 @@ exports[`StreamsTable snapshots > matches snapshot when empty 1`] = `
           <th>
             ID
           </th>
+          <th
+            aria-sort="ascending"
+            class="streams-table-sort-col"
+            title="Sorted by start time ascending; streams with equal start times are ordered by ID"
+          >
+            Start ↑
+          </th>
           <th>
             Sender
           </th>
@@ -439,6 +446,13 @@ exports[`StreamsTable snapshots > matches snapshot while loading 1`] = `
           <th>
             ID
           </th>
+          <th
+            aria-sort="ascending"
+            class="streams-table-sort-col"
+            title="Sorted by start time ascending; streams with equal start times are ordered by ID"
+          >
+            Start ↑
+          </th>
           <th>
             Sender
           </th>
@@ -502,46 +516,6 @@ exports[`StreamsTable snapshots > matches snapshot while loading 1`] = `
               style="width: 80px; height: 16px;"
             />
           </td>
-        </tr>
-        <tr
-          aria-hidden="true"
-        >
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
           <td>
             <div
               class="skeleton"
@@ -558,46 +532,6 @@ exports[`StreamsTable snapshots > matches snapshot while loading 1`] = `
               style="width: 80px; height: 16px;"
             />
           </td>
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
-          <td>
-            <div
-              class="skeleton"
-              style="width: 80px; height: 16px;"
-            />
-          </td>
-        </tr>
-        <tr
-          aria-hidden="true"
-        >
           <td>
             <div
               class="skeleton"
@@ -686,10 +620,126 @@ exports[`StreamsTable snapshots > matches snapshot while loading 1`] = `
               style="width: 80px; height: 16px;"
             />
           </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
         </tr>
         <tr
           aria-hidden="true"
         >
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+        </tr>
+        <tr
+          aria-hidden="true"
+        >
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
+        </tr>
+        <tr
+          aria-hidden="true"
+        >
+          <td>
+            <div
+              class="skeleton"
+              style="width: 80px; height: 16px;"
+            />
+          </td>
           <td>
             <div
               class="skeleton"
@@ -947,6 +997,13 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
           <th>
             ID
           </th>
+          <th
+            aria-sort="ascending"
+            class="streams-table-sort-col"
+            title="Sorted by start time ascending; streams with equal start times are ordered by ID"
+          >
+            Start ↑
+          </th>
           <th>
             Sender
           </th>
@@ -997,21 +1054,28 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
             </button>
           </td>
           <td
+            data-label="Start"
+          >
+            2023-11-14T22:13:20.000Z
+          </td>
+          <td
             data-label="Sender"
           >
             <div
               class="copyable-address"
-              style="display: inline-flex; align-items: center; gap: 0.4rem;"
+              style="display: inline-flex; align-items: center; gap: 0.4rem; max-width: 100%; min-width: 0;"
             >
               <span
                 class="truncate-address"
+                style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
                 title="GSENDER1234567890123456789012345678901234567890123456789"
               >
                 GSENDER1...
               </span>
               <button
+                aria-label="Copy address"
                 class="btn-ghost copyable-address__copy"
-                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1;"
+                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1; flex-shrink: 0;"
                 title="Copy address"
                 type="button"
               >
@@ -1024,17 +1088,19 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
           >
             <div
               class="copyable-address"
-              style="display: inline-flex; align-items: center; gap: 0.4rem;"
+              style="display: inline-flex; align-items: center; gap: 0.4rem; max-width: 100%; min-width: 0;"
             >
               <span
                 class="truncate-address"
+                style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
                 title="GRECIPIENT123456789012345678901234567890123456789012345"
               >
                 GRECIPIE...
               </span>
               <button
+                aria-label="Copy address"
                 class="btn-ghost copyable-address__copy"
-                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1;"
+                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1; flex-shrink: 0;"
                 title="Copy address"
                 type="button"
               >
@@ -1139,21 +1205,28 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
             </button>
           </td>
           <td
+            data-label="Start"
+          >
+            2023-11-15T01:00:00.000Z
+          </td>
+          <td
             data-label="Sender"
           >
             <div
               class="copyable-address"
-              style="display: inline-flex; align-items: center; gap: 0.4rem;"
+              style="display: inline-flex; align-items: center; gap: 0.4rem; max-width: 100%; min-width: 0;"
             >
               <span
                 class="truncate-address"
+                style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
                 title="GSENDER1234567890123456789012345678901234567890123456789"
               >
                 GSENDER1...
               </span>
               <button
+                aria-label="Copy address"
                 class="btn-ghost copyable-address__copy"
-                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1;"
+                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1; flex-shrink: 0;"
                 title="Copy address"
                 type="button"
               >
@@ -1166,17 +1239,19 @@ exports[`StreamsTable snapshots > matches snapshot with active and completed str
           >
             <div
               class="copyable-address"
-              style="display: inline-flex; align-items: center; gap: 0.4rem;"
+              style="display: inline-flex; align-items: center; gap: 0.4rem; max-width: 100%; min-width: 0;"
             >
               <span
                 class="truncate-address"
+                style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
                 title="GRECIPIENT223456789012345678901234567890123456789012345"
               >
                 GRECIPIE...
               </span>
               <button
+                aria-label="Copy address"
                 class="btn-ghost copyable-address__copy"
-                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1;"
+                style="padding: 0.15rem 0.35rem; font-size: 0.75rem; min-height: 44px; line-height: 1; flex-shrink: 0;"
                 title="Copy address"
                 type="button"
               >

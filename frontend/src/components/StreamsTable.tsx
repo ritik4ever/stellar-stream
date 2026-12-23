@@ -177,7 +177,11 @@ export function StreamsTable({
   const exportUrl = useMemo(() => getExportCsvUrl(filters as Record<string, string>), [filters]);
 
   const sortedStreams = useMemo(
-    () => [...streams].sort((a, b) => a.id.localeCompare(b.id)),
+    () =>
+      [...streams].sort((a, b) => {
+        const startDiff = (a.startAt ?? 0) - (b.startAt ?? 0);
+        return startDiff !== 0 ? startDiff : a.id.localeCompare(b.id);
+      }),
     [streams],
   );
 
@@ -198,7 +202,7 @@ export function StreamsTable({
     [isVisible, visibility],
   );
 
-  const colCount = 7 + visibleOptionalColumns.length;
+  const colCount = 8 + visibleOptionalColumns.length;
 
   const isStreamSelectable = useCallback((stream: Stream): boolean => {
     return (
@@ -598,6 +602,13 @@ export function StreamsTable({
                   />
                 </th>
                 <th>ID</th>
+                <th
+                  aria-sort="ascending"
+                  className="streams-table-sort-col"
+                  title="Sorted by start time ascending; streams with equal start times are ordered by ID"
+                >
+                  Start ↑
+                </th>
                 <th>Sender</th>
                 <th>Recipient</th>
                 {isVisible("assetCode") && <th>Asset</th>}
@@ -810,7 +821,7 @@ const StreamRow = memo(function StreamRow({
 
   return (
     <>
-      <tr ref={measureRef} data-index={dataIndex}>
+      <tr ref={measureRef} data-index={dataIndex} aria-selected={isSelected || undefined}>
         <td data-label="Select">
           <label className="stream-row-select">
             <input
@@ -836,6 +847,9 @@ const StreamRow = memo(function StreamRow({
           >
             {isExpanded ? "▲" : "▼"} {stream.id}
           </button>
+        </td>
+        <td data-label="Start">
+          {formatTimestamp(stream.startAt)}
         </td>
         <td data-label="Sender">
           <CopyableAddress address={stream.sender} truncationMode="end" />
