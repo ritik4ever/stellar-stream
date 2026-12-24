@@ -54,7 +54,8 @@ function toCount(value: unknown): number {
 /**
  * Current webhook queue counts. Counts only — the query never selects a
  * payload, destination URL, or stream ID, so the result is safe to print in a
- * test/CI log.
+ * test/CI log. Both tables are read in one statement so a worker transition
+ * between statements cannot count the same delivery twice (or miss it).
  */
 export function getWebhookQueueStats(): WebhookQueueStats {
   const db = getDb();
@@ -67,7 +68,8 @@ export function getWebhookQueueStats(): WebhookQueueStats {
          SUM(CASE WHEN status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?)
                   THEN 1 ELSE 0 END) AS due_now,
          SUM(CASE WHEN status = 'pending' AND next_retry_at > ? THEN 1 ELSE 0 END) AS scheduled_retries,
-         SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS delivered
+         SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS delivered,
+         (SELECT COUNT(*) FROM webhook_dead_letters) AS dead_letters
        FROM webhook_deliveries`,
     )
     .get(now, now) as
@@ -76,19 +78,16 @@ export function getWebhookQueueStats(): WebhookQueueStats {
         due_now: number | null;
         scheduled_retries: number | null;
         delivered: number | null;
+        dead_letters: number;
       }
     | undefined;
-
-  const deadRow = db
-    .prepare(`SELECT COUNT(*) AS count FROM webhook_dead_letters`)
-    .get() as { count: number } | undefined;
 
   const stats: WebhookQueueStats = {
     pending: toCount(row?.pending),
     dueNow: toCount(row?.due_now),
     scheduledRetries: toCount(row?.scheduled_retries),
     delivered: toCount(row?.delivered),
-    deadLetters: toCount(deadRow?.count),
+    deadLetters: toCount(row?.dead_letters),
     total: 0,
   };
   stats.total = stats.pending + stats.delivered + stats.deadLetters;
