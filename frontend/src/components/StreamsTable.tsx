@@ -57,6 +57,63 @@ const ESTIMATE_ROW_HEIGHT_PX = 52;
 const TABLE_SCROLL_MAX_HEIGHT = "min(70vh, 720px)";
 const TABLE_SCROLL_VIEWPORT_HEIGHT = "480px";
 
+export type StreamSortOption =
+  | "id_asc"
+  | "startAt_asc"
+  | "startAt_desc"
+  | "createdAt_desc"
+  | "totalAmount_desc";
+
+const SORT_OPTION_LABELS: Record<StreamSortOption, string> = {
+  id_asc: "ID (A–Z)",
+  startAt_asc: "Start time (oldest first, then ID)",
+  startAt_desc: "Start time (newest first, then ID)",
+  createdAt_desc: "Created (newest first, then ID)",
+  totalAmount_desc: "Amount (highest first, then ID)",
+};
+
+export function normalizeStreamSort(rawSort?: string): StreamSortOption {
+  switch (rawSort) {
+    case "startAt":
+    case "startAt_asc":
+      return "startAt_asc";
+    case "startAt_desc":
+      return "startAt_desc";
+    case "createdAt":
+    case "createdAt_desc":
+      return "createdAt_desc";
+    case "totalAmount":
+    case "totalAmount_desc":
+      return "totalAmount_desc";
+    default:
+      return "id_asc";
+  }
+}
+
+export function compareStreamsStable(a: Stream, b: Stream, sort: StreamSortOption): number {
+  let primary = 0;
+  switch (sort) {
+    case "startAt_asc":
+      primary = a.startAt - b.startAt;
+      break;
+    case "startAt_desc":
+      primary = b.startAt - a.startAt;
+      break;
+    case "createdAt_desc":
+      primary = b.createdAt - a.createdAt;
+      break;
+    case "totalAmount_desc":
+      primary = b.totalAmount - a.totalAmount;
+      break;
+    case "id_asc":
+    default:
+      primary = 0;
+      break;
+  }
+  if (primary !== 0) return primary;
+  return a.id.localeCompare(b.id);
+}
+
 function SkeletonRow({ colCount }: { colCount: number }) {
   return (
     <tr aria-hidden="true">
@@ -178,9 +235,47 @@ export function StreamsTable({
 
   const exportUrl = useMemo(() => getExportCsvUrl(filters as Record<string, string>), [filters]);
 
+  const activeSort = useMemo(() => normalizeStreamSort(filters.sort), [filters.sort]);
+  const [sortAnnouncement, setSortAnnouncement] = useState("");
+  const lastAnnouncedSortRef = useRef<StreamSortOption | null>(null);
+
   const sortedStreams = useMemo(
-    () => [...streams].sort((a, b) => a.id.localeCompare(b.id)),
-    [streams],
+    () => [...streams].sort((a, b) => compareStreamsStable(a, b, activeSort)),
+    [streams, activeSort],
+  );
+
+  useEffect(() => {
+    if (lastAnnouncedSortRef.current === null) {
+      lastAnnouncedSortRef.current = activeSort;
+      if (filters.sort) {
+        setSortAnnouncement(
+          `Sorted by ${SORT_OPTION_LABELS[activeSort]}. ${sortedStreams.length} stream${sortedStreams.length === 1 ? "" : "s"} in stable order.`,
+        );
+      }
+      return;
+    }
+    if (lastAnnouncedSortRef.current !== activeSort) {
+      lastAnnouncedSortRef.current = activeSort;
+      setSortAnnouncement(
+        `Sorted by ${SORT_OPTION_LABELS[activeSort]}. ${sortedStreams.length} stream${sortedStreams.length === 1 ? "" : "s"} in stable order.`,
+      );
+    }
+  }, [activeSort, filters.sort, sortedStreams.length]);
+
+  const handleSortChange = useCallback(
+    (nextSort: string) => {
+      const normalized = normalizeStreamSort(nextSort);
+      const nextSortParam = normalized === "id_asc" ? "" : normalized;
+      const nextFilters: ListStreamsFilters = {
+        ...filters,
+        sort: nextSortParam,
+      };
+      onFiltersChange(nextFilters);
+      if (setUrlFilters) {
+        setUrlFilters({ ...nextFilters, page: 1 });
+      }
+    },
+    [filters, onFiltersChange, setUrlFilters],
   );
 
   const streamsWithProgress = useMemo(
@@ -500,6 +595,24 @@ export function StreamsTable({
           </label>
           <h2 style={{ margin: 0 }}>Live Streams</h2>
           <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+              <label htmlFor="streams-table-sort" className="muted" style={{ fontSize: "0.85rem" }}>
+                Sort by
+              </label>
+              <select
+                id="streams-table-sort"
+                aria-label="Sort streams"
+                value={activeSort}
+                onChange={(e) => handleSortChange(e.target.value)}
+                data-testid="streams-table-sort"
+              >
+                {Object.entries(SORT_OPTION_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div className="column-toggle" ref={columnsRef} style={{ position: "relative" }}>
               <button
                 type="button"
@@ -600,7 +713,7 @@ export function StreamsTable({
                     data-testid="streams-table-header-select-all"
                   />
                 </th>
-                <th>ID</th>
+                <th aria-sort={activeSort === "id_asc" ? "ascending" : undefined}>ID</th>
                 <th>Sender</th>
                 <th>Recipient</th>
                 {isVisible("assetCode") && <th>Asset</th>}
@@ -697,6 +810,14 @@ export function StreamsTable({
         {selectedStreamIds.size > 0
           ? `${selectedStreamIds.size} stream${selectedStreamIds.size !== 1 ? "s" : ""} selected across view`
           : ""}
+      </div>
+      <div
+        className="sr-only"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="streams-sort-announcement"
+      >
+        {sortAnnouncement}
       </div>
     </>
   );
@@ -815,7 +936,7 @@ const StreamRow = memo(function StreamRow({
 
   return (
     <>
-      <tr ref={measureRef} data-index={dataIndex}>
+      <tr ref={measureRef} data-index={dataIndex} aria-selected={isSelected}>
         <td data-label="Select">
           <label className="stream-row-select">
             <input

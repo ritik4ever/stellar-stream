@@ -43,6 +43,7 @@ export function FilterBar({ filters, onChange, setUrlFilters }: FilterBarProps) 
       asset: "",
       sender: "",
       recipient: "",
+      ...(filters.sort ? { sort: filters.sort } : {}),
       ...preset,
     };
     onChange(newFilters);
@@ -58,6 +59,7 @@ export function FilterBar({ filters, onChange, setUrlFilters }: FilterBarProps) 
       asset: "",
       sender: "",
       recipient: "",
+      ...(filters.sort ? { sort: "" } : {}),
     };
     onChange(newFilters);
     if (setUrlFilters) {
