@@ -8,9 +8,10 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockIndexerOutcomeGauge, currentSnapshot } = vi.hoisted(() => ({
+const { mockIndexerOutcomeGauge, currentSnapshot, currentPersistedLedger } = vi.hoisted(() => ({
   mockIndexerOutcomeGauge: { set: vi.fn() },
   currentSnapshot: { value: undefined as unknown },
+  currentPersistedLedger: { value: 1000 as number | null },
 }));
 
 vi.mock("./metrics", () => ({
@@ -20,6 +21,7 @@ vi.mock("./metrics", () => ({
 vi.mock("./indexer", () => ({
   CircuitState: { CLOSED: "CLOSED", OPEN: "OPEN", HALF_OPEN: "HALF_OPEN" },
   getIndexerMonitoringSnapshot: () => currentSnapshot.value,
+  getPersistedIndexedLedger: () => currentPersistedLedger.value,
 }));
 
 import {
@@ -27,6 +29,8 @@ import {
   classifyIndexerOutcome,
   getIndexerOutcomeSignal,
   refreshIndexerMetrics,
+  evaluateIndexerGapEscalation,
+  dispatchIndexerGapAlert,
 } from "./indexerMonitor";
 import type { IndexerMonitoringSnapshot } from "./indexer";
 
@@ -53,6 +57,7 @@ function makeSnapshot(
 beforeEach(() => {
   vi.clearAllMocks();
   currentSnapshot.value = makeSnapshot();
+  currentPersistedLedger.value = 1000;
 });
 
 describe("classifyIndexerOutcome", () => {
@@ -215,5 +220,170 @@ describe("refreshIndexerMetrics", () => {
     expect(mockIndexerOutcomeGauge.set).toHaveBeenCalledWith(
       INDEXER_OUTCOME_CODES.blocked,
     );
+  });
+});
+
+describe("evaluateIndexerGapEscalation", () => {
+  it("escalates when a missing ledger reaches the exact alert threshold and persisted state agrees", () => {
+    const snapshot = makeSnapshot({
+      latestLedger: 1100,
+      indexedLedger: 1000,
+      ledgerLag: 100,
+    });
+
+    const result = evaluateIndexerGapEscalation({
+      snapshot,
+      persistedIndexedLedger: 1000,
+      alertThreshold: 100,
+    });
+
+    expect(result.status).toBe("escalated");
+    expect(result.shouldAlert).toBe(true);
+    expect(result.alertSent).toBe(false);
+    expect(result.currentGap).toBe(100);
+    expect(result.lastIndexedLedger).toBe(1000);
+    expect(result.persistedIndexedLedger).toBe(1000);
+    expect(result.persistedStateAgreement).toBe("agreed");
+    expect(result.uncertain).toBe(false);
+    expect(result.detail).toMatch(/current gap is 100 ledger\(s\)/i);
+    expect(result.detail).toMatch(/last indexed ledger 1000/i);
+  });
+
+  it("returns ok when the gap is below the alert threshold", () => {
+    const snapshot = makeSnapshot({
+      latestLedger: 1099,
+      indexedLedger: 1000,
+      ledgerLag: 99,
+    });
+
+    const result = evaluateIndexerGapEscalation({
+      snapshot,
+      persistedIndexedLedger: 1000,
+      alertThreshold: 100,
+    });
+
+    expect(result.status).toBe("ok");
+    expect(result.shouldAlert).toBe(false);
+    expect(result.currentGap).toBe(99);
+    expect(result.lastIndexedLedger).toBe(1000);
+    expect(result.persistedStateAgreement).toBe("agreed");
+    expect(result.uncertain).toBe(false);
+  });
+
+  it("explicitly reports uncertainty when persisted checkpoint disagrees with in-memory snapshot", () => {
+    const snapshot = makeSnapshot({
+      latestLedger: 1100,
+      indexedLedger: 1050,
+      ledgerLag: 50,
+    });
+
+    const result = evaluateIndexerGapEscalation({
+      snapshot,
+      persistedIndexedLedger: 1000,
+      alertThreshold: 100,
+    });
+
+    expect(result.status).toBe("uncertain");
+    expect(result.shouldAlert).toBe(false);
+    expect(result.persistedStateAgreement).toBe("disagreed");
+    expect(result.uncertain).toBe(true);
+    expect(result.lastIndexedLedger).toBe(1000);
+    expect(result.currentGap).toBe(100);
+    expect(result.detail).toMatch(/disagrees/i);
+  });
+
+  it("explicitly reports uncertainty when persisted checkpoint cannot be read", () => {
+    const snapshot = makeSnapshot({
+      latestLedger: 1100,
+      indexedLedger: 1000,
+      ledgerLag: 100,
+    });
+
+    const result = evaluateIndexerGapEscalation({
+      snapshot,
+      persistedIndexedLedger: null,
+      alertThreshold: 100,
+    });
+
+    expect(result.status).toBe("uncertain");
+    expect(result.shouldAlert).toBe(false);
+    expect(result.persistedStateAgreement).toBe("unavailable");
+    expect(result.uncertain).toBe(true);
+    expect(result.detail).toMatch(/could not be read/i);
+  });
+});
+
+describe("dispatchIndexerGapAlert", () => {
+  it("suppresses the alert when RPC recovers and closes the gap before the alert is sent", async () => {
+    const snapshots = [
+      makeSnapshot({ latestLedger: 1100, indexedLedger: 1000, ledgerLag: 100 }),
+      makeSnapshot({ latestLedger: 1100, indexedLedger: 1100, ledgerLag: 0 }),
+    ];
+    const persisted = [1000, 1100];
+    let step = 0;
+    const sendAlert = vi.fn();
+
+    const result = await dispatchIndexerGapAlert({
+      alertThreshold: 100,
+      getSnapshot: () => snapshots[step],
+      getPersistedLedger: () => persisted[step++],
+      sendAlert,
+    });
+
+    expect(sendAlert).not.toHaveBeenCalled();
+    expect(result.status).toBe("recovered_before_alert");
+    expect(result.shouldAlert).toBe(false);
+    expect(result.alertSent).toBe(false);
+    expect(result.currentGap).toBe(0);
+    expect(result.lastIndexedLedger).toBe(1100);
+    expect(result.persistedStateAgreement).toBe("agreed");
+    expect(result.uncertain).toBe(false);
+    expect(result.detail).toMatch(/RPC recovered before alert dispatch/i);
+  });
+
+  it("dispatches the alert when the gap remains at or above threshold and persisted state agrees", async () => {
+    const snapshot = makeSnapshot({
+      latestLedger: 1100,
+      indexedLedger: 1000,
+      ledgerLag: 100,
+    });
+    const sendAlert = vi.fn();
+
+    const result = await dispatchIndexerGapAlert({
+      alertThreshold: 100,
+      getSnapshot: () => snapshot,
+      getPersistedLedger: () => 1000,
+      sendAlert,
+    });
+
+    expect(sendAlert).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("escalated");
+    expect(result.alertSent).toBe(true);
+    expect(result.currentGap).toBe(100);
+    expect(result.lastIndexedLedger).toBe(1000);
+    expect(result.persistedStateAgreement).toBe("agreed");
+  });
+
+  it("does not dispatch when persisted state becomes uncertain before send", async () => {
+    const snapshots = [
+      makeSnapshot({ latestLedger: 1100, indexedLedger: 1000, ledgerLag: 100 }),
+      makeSnapshot({ latestLedger: 1100, indexedLedger: 1050, ledgerLag: 50 }),
+    ];
+    const persisted = [1000, 1000];
+    let step = 0;
+    const sendAlert = vi.fn();
+
+    const result = await dispatchIndexerGapAlert({
+      alertThreshold: 100,
+      getSnapshot: () => snapshots[step],
+      getPersistedLedger: () => persisted[step++],
+      sendAlert,
+    });
+
+    expect(sendAlert).not.toHaveBeenCalled();
+    expect(result.status).toBe("uncertain");
+    expect(result.alertSent).toBe(false);
+    expect(result.uncertain).toBe(true);
+    expect(result.persistedStateAgreement).toBe("disagreed");
   });
 });
