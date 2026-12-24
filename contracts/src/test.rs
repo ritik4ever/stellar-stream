@@ -8765,3 +8765,179 @@ fn test_stream_creation_escrow_events_aligned_with_state() {
     assert_eq!(large_event_data.stream_id, s_large);
     assert_eq!(large_event_data.total_amount, large_amount);
 }
+
+// =============================================================================
+// #1131 - Check authority in Claimable calculation
+//
+// The claimable view itself is read-only and requires no signature, while the
+// only state-changing path that consumes it (`claim`) must be authorized by
+// the recipient recorded on the stored stream.  Whatever the boundary or
+// rounding state, `claimed_amount + claimable <= total_amount` and any
+// unauthorized call fails before balances or stream state change.
+// =============================================================================
+
+#[test]
+fn test_1131_claimable_authority_is_checked_before_state_change() {
+    let env = Env::default();
+    let f = reg_fixture(&env, 1_000, 1_000, 2_000);
+    let attacker = Address::generate(&env);
+
+    // Before start: claimable is 0, requires no auth, and changes nothing.
+    f.set_time(999);
+    env.mock_auths(&[]);
+    let stream_before = f.stream();
+    let events_before = f.contract_events().len();
+    assert_eq!(f.client.claimable(&f.stream_id, &999), 0);
+    assert_eq!(
+        f.client
+            .get_claimable_batch(&Vec::from_array(&env, [f.stream_id]), &999)
+            .get(f.stream_id),
+        Some(0)
+    );
+    assert_eq!(f.stream(), stream_before);
+    assert_eq!(f.contract_events().len(), events_before);
+    assert_eq!(f.token.balance(&f.contract_id), 1_000);
+    assert_eq!(f.token.balance(&f.recipient), 0);
+
+    // At t=1500, 500 is claimable. Only the recorded recipient's authorization
+    // can turn that calculation into a payout.
+    f.set_time(1_500);
+    assert_eq!(f.client.claimable(&f.stream_id, &1_500), 500);
+    assert_eq!(f.client.claimable(&f.stream_id, &1_500), 500);
+
+    // Missing signature.
+    env.mock_auths(&[]);
+    assert!(f
+        .client
+        .try_claim(&f.stream_id, &f.recipient, &250)
+        .is_err());
+    assert_eq!(f.stream(), stream_before);
+    assert_eq!(f.contract_events().len(), events_before);
+    assert_eq!(f.token.balance(&f.contract_id), 1_000);
+    assert_eq!(f.token.balance(&f.recipient), 0);
+
+    // Sender and third party cannot authorize a payout to the recipient.
+    for signer in [&f.sender, &attacker] {
+        env.mock_auths(&[]);
+        f.sign_claim(signer, 250);
+        assert!(f
+            .client
+            .try_claim(&f.stream_id, &f.recipient, &250)
+            .is_err());
+        assert_eq!(f.stream(), stream_before);
+        assert_eq!(f.contract_events().len(), events_before);
+        assert_eq!(f.token.balance(&f.contract_id), 1_000);
+        assert_eq!(f.token.balance(&f.recipient), 0);
+    }
+
+    // An attacker cannot substitute their own address for the recorded recipient.
+    env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &attacker,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &f.contract_id,
+            fn_name: "claim",
+            args: (f.stream_id, attacker.clone(), 250i128).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(f
+        .client
+        .try_claim(&f.stream_id, &attacker, &250)
+        .is_err());
+    assert_eq!(f.stream(), stream_before);
+    assert_eq!(f.contract_events().len(), events_before);
+    assert_eq!(f.token.balance(&attacker), 0);
+    assert_eq!(f.token.balance(&f.contract_id), 1_000);
+
+    // Authorization for a different amount does not authorize this payout.
+    f.sign_claim(&f.recipient, 499);
+    assert!(f
+        .client
+        .try_claim(&f.stream_id, &f.recipient, &500)
+        .is_err());
+    assert_eq!(f.stream(), stream_before);
+    assert_eq!(f.contract_events().len(), events_before);
+    assert_eq!(f.token.balance(&f.contract_id), 1_000);
+
+    // Authorized partial claim succeeds and the invariant holds after each step.
+    f.sign_claim(&f.recipient, 250);
+    assert_eq!(f.client.claim(&f.stream_id, &f.recipient, &250), 250);
+    let stream = f.stream();
+    assert_eq!(stream.claimed_amount, 250);
+    assert!(stream.claimed_amount + f.client.claimable(&f.stream_id, &1_500) <= stream.total_amount);
+    assert_eq!(f.token.balance(&f.recipient), 250);
+    assert_eq!(f.token.balance(&f.contract_id), 750);
+
+    // At end, the full remaining balance is claimable and the sum equals total.
+    f.set_time(2_000);
+    f.sign_claim(&f.recipient, 750);
+    assert_eq!(f.client.claim(&f.stream_id, &f.recipient, &750), 750);
+    let stream = f.stream();
+    assert_eq!(stream.claimed_amount, 1_000);
+    assert_eq!(f.client.claimable(&f.stream_id, &2_000), 0);
+    assert_eq!(f.client.claimable(&f.stream_id, &9_999), 0);
+    assert_eq!(f.token.balance(&f.recipient), 1_000);
+    assert_eq!(f.token.balance(&f.contract_id), 0);
+    assert_eq!(f.token.balance(&f.sender), 0);
+}
+
+#[test]
+fn test_1131_claimable_invariant_for_canceled_rounded_partial_claims() {
+    let env = Env::default();
+    // 1_000 over 3_000s: each third floors, so rounding is cumulative.
+    let f = reg_fixture(&env, 1_000, 1_000, 4_000);
+
+    // t=2_000: floor(1_000 * 1_000 / 3_000) = 333 claimable.
+    f.set_time(2_000);
+    assert_eq!(f.client.claimable(&f.stream_id, &2_000), 333);
+    f.sign_claim(&f.recipient, 333);
+    assert_eq!(f.client.claim(&f.stream_id, &f.recipient, &333), 333);
+    assert_eq!(f.client.claimable(&f.stream_id, &2_000), 0);
+
+    // Cancel at t=2_500: floor(1_000 * 1_500 / 3_000) = 500 vested.
+    env.mock_all_auths();
+    f.set_time(2_500);
+    f.client.cancel(&f.stream_id, &f.sender);
+    let stream = f.stream();
+    assert!(stream.canceled);
+    assert_eq!(stream.total_amount, 500);
+    assert_eq!(stream.end_time, 2_500);
+    assert_eq!(stream.claimed_amount, 333);
+    assert_eq!(f.token.balance(&f.sender), 500);
+    assert_eq!(f.token.balance(&f.contract_id), 167);
+
+    // Claimable is clamped to what vested at cancel time, now and after the
+    // original end, and still satisfies claimed + claimable <= total.
+    assert_eq!(f.client.claimable(&f.stream_id, &2_500), 167);
+    assert_eq!(f.client.claimable(&f.stream_id, &9_999), 167);
+    assert_eq!(
+        f.client
+            .get_claimable_batch(&Vec::from_array(&env, [f.stream_id]), &9_999)
+            .get(f.stream_id),
+        Some(167)
+    );
+    assert!(stream.claimed_amount + 167 <= stream.total_amount);
+
+    // Unauthorized calls cannot spend the remaining 167 before authorization.
+    let before = f.stream();
+    let events_before = f.contract_events().len();
+    env.mock_auths(&[]);
+    assert!(f
+        .client
+        .try_claim(&f.stream_id, &f.recipient, &167)
+        .is_err());
+    assert_eq!(f.stream(), before);
+    assert_eq!(f.contract_events().len(), events_before);
+    assert_eq!(f.token.balance(&f.contract_id), 167);
+    assert_eq!(f.token.balance(&f.recipient), 333);
+
+    // Authorized recipient claims the remaining balance; total paid equals 500.
+    f.set_time(9_999);
+    f.sign_claim(&f.recipient, 167);
+    assert_eq!(f.client.claim(&f.stream_id, &f.recipient, &167), 167);
+    let stream = f.stream();
+    assert_eq!(stream.claimed_amount, 500);
+    assert_eq!(f.client.claimable(&f.stream_id, &9_999), 0);
+    assert_eq!(f.token.balance(&f.recipient), 500);
+    assert_eq!(f.token.balance(&f.contract_id), 0);
+}
