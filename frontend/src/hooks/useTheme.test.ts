@@ -142,4 +142,12 @@ describe("useTheme", () => {
 
     expect(localStorage.getItem(STORAGE_KEY)).toBe("dark");
   });
+
+  // ── storageError ─────────────────────────────────────────────────────────
+
+  it("storageError is false when localStorage writes succeed", () => {
+    const { result } = renderHook(() => useTheme());
+    expect(result.current.storageError).toBe(false);
+  });
+
 });

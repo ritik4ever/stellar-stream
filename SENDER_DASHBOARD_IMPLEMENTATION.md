@@ -29,7 +29,14 @@ Successfully implemented an enhanced `SenderDashboard` component with comprehens
   - Responsive container for proper scaling
   - Color-coded bars for each status
   - Interactive tooltips
-  - Only renders when there are streams with different statuses
+  - Only renders when there are streams with different statuses## Accessibility Features
+
+1. **ARIA Labels**: Proper labels on all interactive elements
+2. **Semantic HTML**: Proper heading hierarchy and table markup
+3. **Keyboard Navigation**: Checkboxes and buttons are keyboard accessible
+4. **Status Updates**: Events and activity clearly indicate what happened
+5. **Error Messages**: Clear, user-visible error handling
+
 
 ##### Recent Activity Feed
 - **Data Source**: Aggregates events from all sender's streams

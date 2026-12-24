@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const reconcileMock = vi.hoisted(() => vi.fn());
+const reconcilePendingMock = vi.hoisted(() => vi.fn());
+const getOnChainStreamCountMock = vi.hoisted(() => vi.fn());
+const correlationMock = vi.hoisted(() => ({
+  getCorrelationId: vi.fn(),
+  runWithCorrelation: vi.fn((_correlationId: string, fn: () => unknown) => fn()),
+}));
 const loggerMock = vi.hoisted(() => ({
   info: vi.fn(),
   warn: vi.fn(),
@@ -9,11 +15,23 @@ const loggerMock = vi.hoisted(() => ({
 
 vi.mock("./streamStore", () => ({
   reconcileMissingStreams: reconcileMock,
+  reconcilePendingStreamTransactions: reconcilePendingMock,
+  getOnChainStreamCount: getOnChainStreamCountMock,
+}));
+
+vi.mock("./db", () => ({
+  getDb: vi.fn(() => ({
+    prepare: vi.fn(() => ({
+      get: vi.fn(() => ({ total: 0 })),
+    })),
+  })),
 }));
 
 vi.mock("../logger", () => ({
   logger: loggerMock,
 }));
+
+vi.mock("../correlationContext", () => correlationMock);
 
 describe("reconciliationJob – missing stream detection", () => {
   beforeEach(() => {
@@ -21,24 +39,54 @@ describe("reconciliationJob – missing stream detection", () => {
     vi.resetModules();
     vi.clearAllMocks();
     reconcileMock.mockResolvedValue(0);
+    reconcilePendingMock.mockResolvedValue(undefined);
+    getOnChainStreamCountMock.mockResolvedValue(0);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    const { stopReconciliationJob } = await import("./reconciliationJob");
+    stopReconciliationJob();
     vi.useRealTimers();
   });
 
   it("calls reconcileMissingStreams immediately when started", async () => {
     const { startReconciliationJob } = await import("./reconciliationJob");
     startReconciliationJob(60000);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
     expect(reconcileMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues stream backfill when pending transaction reconciliation fails", async () => {
+    reconcilePendingMock.mockRejectedValueOnce(new Error("RPC timeout"));
+    const { startReconciliationJob } = await import("./reconciliationJob");
+
+    startReconciliationJob(60000);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reconcilePendingMock).toHaveBeenCalledTimes(1);
+    expect(reconcileMock).toHaveBeenCalledTimes(1);
+    expect(loggerMock.error).toHaveBeenCalledWith(
+      { errorKind: "timeout" },
+      "failed to reconcile pending Soroban transactions",
+    );
+  });
+
+  it("runs each cycle in a generated correlation context for log linking", async () => {
+    const { startReconciliationJob } = await import("./reconciliationJob");
+    startReconciliationJob(60000);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(correlationMock.runWithCorrelation).toHaveBeenCalledTimes(1);
+    const [correlationId, callback] = correlationMock.runWithCorrelation.mock.calls[0];
+    expect(correlationId).toMatch(/^reconciliation-[0-9a-f-]+$/);
+    expect(typeof callback).toBe("function");
   });
 
   it("detects missing streams — repair count propagates from reconcileMissingStreams", async () => {
     reconcileMock.mockResolvedValue(5);
     const { startReconciliationJob } = await import("./reconciliationJob");
     startReconciliationJob(60000);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
     expect(reconcileMock).toHaveBeenCalledTimes(1);
     const result = await reconcileMock.mock.results[0].value;
     expect(result).toBe(5);
@@ -69,7 +117,7 @@ describe("reconciliationJob – missing stream detection", () => {
     startReconciliationJob(5000);
 
     // Let the initial async call start without resolving
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
 
     // Interval fires while first call is still pending
     await vi.advanceTimersByTimeAsync(5000);
@@ -111,7 +159,7 @@ describe("reconciliationJob – missing stream detection", () => {
     reconcileMock.mockRejectedValue(new Error("RPC timeout"));
     const { startReconciliationJob } = await import("./reconciliationJob");
     startReconciliationJob(60000);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(0);
     expect(loggerMock.error).toHaveBeenCalled();
   });
 });

@@ -8,7 +8,7 @@ import { useTheme } from "./hooks/useTheme";
 import { DashboardPage } from "./pages/DashboardPage";
 import { SenderDashboard as SenderDashboardPage } from "./pages/SenderDashboard";
 
-const SenderDashboard = lazy() =>
+const SenderDashboard = lazy(() =>
   import("./components/SenderDashboard").then((m) => ({ default: m.SenderDashboard })),
 );
 const RecipientDashboard = lazy(() =>
@@ -17,7 +17,7 @@ const RecipientDashboard = lazy(() =>
 
 function AppContent() {
   const wallet = useFreighter();
-  const { theme, toggleTheme } = useTheme();
+  const { theme, toggleTheme, storageError } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -49,7 +49,7 @@ function AppContent() {
             <h1>StellarStream</h1>
           </div>
 
-          <DarkModeToggle theme={theme} onToggle={toggleTheme} />
+          <DarkModeToggle theme={theme} onToggle={toggleTheme} storageError={storageError} />
 
           <WalletButton wallet={wallet} />
         </div>

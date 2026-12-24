@@ -12,10 +12,21 @@ must update this document and the migration notes below in the same release.
 | `NativeToken` | `Address` | Instance | Written by `initialize`; retained for the contract lifetime. |
 | `AllowedTokens` | `Vec<Address>` | Instance | Written by `initialize`, `add_allowed_token`, and `remove_allowed_token`; retained for the contract lifetime. |
 | `NextStreamId` | `u64` | **Persistent** | Monotonically increases after stream creation. Must be **Persistent** — not Instance — so the counter survives ledger expiry and stream IDs never collide across upgrades. |
-| `Stream(id)` | `Stream` | Persistent | Created by `create_stream`/`create_split_stream`; updated by claim, pause, resume, cancel, clawback, and transfer. Persistent storage is required because streams outlive individual ledgers. |
+| `Stream(id)` | `Stream` | Persistent | Created by `create_stream`/`create_split_stream`/`create_fanout_stream`; updated by claim, pause, resume, cancel, clawback, and transfer. Persistent storage is required because streams outlive individual ledgers. |
 | `SplitChildren(parent_id)` | `Vec<u64>` | Instance | Written when a split stream is created; retained as an index for the parent stream. |
 | `ChildToParent(child_id)` | `u64` | Instance | Written when a split stream is created; retained as a reverse lookup index. |
 | `ContractVersion` | `u32` | Instance | Written by `initialize` with the value of `STREAM_LAYOUT_VERSION`. Upgrade scripts call `get_contract_version()` to compare this against the version compiled into the new WASM and detect whether a `Stream` layout migration is required. A missing key means the contract predates versioning; treat it as version 0. |
+
+### Fan-out keys (`FanoutDataKey`, issue #674)
+
+Fan-out groups live in their own enum in `contracts/src/fanout.rs`, so the
+`DataKey` layout and `STREAM_LAYOUT_VERSION` are unchanged by this feature.
+Fan-out IDs use an independent counter and never consume a `Stream(id)` slot.
+
+| Key | Value | Persistence | Lifecycle |
+| --- | --- | --- | --- |
+| `NextFanoutId` | `u64` | Persistent | Monotonically increases after `create_fanout_stream`; must survive ledger expiry so IDs never collide. |
+| `Fanout(id)` | `FanoutStream` | Persistent | Holds the sender, asset, total, shared start/end window, ordered sub-stream IDs, and `canceled`. Written on creation; `canceled` is set by `cancel_fanout_stream`. |
 
 The legacy `EscrowVestingContract` at the top of `lib.rs` uses the string
 instance keys `total_vested` (`ii28`) and `claimed_amount` (`ii28`). They are
@@ -41,56 +52,7 @@ a versioned decoder or an explicit migration because old serialized values
 cannot be assumed to contain the new field. Existing `Stream(id)` records must
 remain readable throughout the migration.
 
-### Edge behavior: reading a stream created by a previous build
 
-The following behavior is normative for any build that reads state written
-by an earlier build. These cases are covered by tests in `contracts/src/test.rs`
-(see `test_read_legacy_stream_preserves_balances`,
-`test_read_legacy_stream_checked_arithmetic`, and `test_upgrade_read_old_state_preserves_state`).
-
-1. **Same layout, new build.** A `Stream(id)` written by a previous build with the
-   same `DataKey` layout decodes to the same `Stream` value. All fields are
-   preserved byte-for-byte; no field is defaulted or dropped.
-
-2. **Integer token units.** All amounts (`total_amount`, `claimed_amount`,
-   `withdrawn_amount`) are `i128` in the token's base unit. Reading old state
-   must not rescale or round these units. A value written as `10_000_000`
-   reads back as `10_000_000`, never as a decimal or a different denomination.
-
-3. **Checked arithmetic.** Any arithmetic performed while reading or updating
-   old state uses checked operations. If an addition or subtraction on
-   `claimed_amount` or `total_amount` would overflow or underflow `i128`, the
-   call fails with the contract's checked-arithmetic error rather than wrapping.
-   No partial write is persisted when the arithmetic fails.
-
-4. **Invariant preservation.** Reading old state must preserve
-4. **Invariant preservation.** Reading old state must preserve
-   `claimed_amount <= total_amount` and the address/boolean lifecycle fields.
-   Values must not be silently coerced during a read.
-
-5. **Unknown / future fields.** If a newer build adds fields to `Stream`, an
-   older build reading that state must fail closed (decode error) rather than
-   ignoring the extra bytes. This is why adding fields requires a versioned
-   decoder or an explicit migration.
-
-6. **Missing optional metadata.** Optional metadata that was absent in the old
-   record reads as `None`; it is not invented or substituted with a default
-   value.
-
-7. **No mutation on read.** Reading a stream created by a previous build does
-   not modify its stored representation. Only explicit mutating entry points
-   (claim, pause, resume, cancel, clawback, transfer) write back to
-   `Stream(id)`.
-
-### Edge behavior: upgraded code encountering old state
-
-When a new WASM is deployed over existing storage:
-
-1. **Read compatibility.** As long as the `DataKey` layout and `Stream` encoding
-   are unchanged, the upgraded code reads old `Stream(id)` records unchanged.
-2. **Layout-changing upgrade.** If the layout changes, the compatibility read
-   path must remain available until the bounded migration completes. During
-   the migration, old records remain readable and balances are not changed.
 
 Before deploying a layout-changing WASM:
 
@@ -128,6 +90,27 @@ Storage TTLs are deliberately not used for stream state: expiry would make a
 valid long-running stream unreadable. If temporary operational keys are added
 in a future version, their TWL and cleanup behavior must be documented here.
 
+## Fan-out streams (issue #674)
+
+`create_fanout_stream(sender, recipients, asset, duration)` funds and creates
+one ordinary stream per recipient in a single transaction:
+
+- At most 10 recipients (`MAX_FANOUT_RECIPIENTS`); the list must not be empty
+  and every allocation must be positive.
+- There is no separate total argument: the total is the checked sum of the
+  allocations, and exactly that sum is transferred from the sender into escrow.
+  The sender must hold it, so a fan-out cannot be partially funded.
+- All children share `start_time = ledger.timestamp()` and
+  `end_time = start_time + duration`; `duration > 0`.
+- Children use the same allowlist and native-sentinel rules as `create_stream`.
+
+`cancel_fanout_stream(fanout_id, sender)` settles every child that has not
+been canceled individually with the same rules as `cancel`: vesting freezes at
+`now`, unvested funds are refunded, and `end_time`/`total_amount` shrink to the
+vested amount. The call is idempotent (a canceled group refunds 0 and emits no
+further events) and atomic — any failure rolls back every refund and flag from
+the same invocation, so there is no partial-cancel state.
+
 ## Event payload stability (stable ABI)
 
 The field names and types listed below are a **stable ABI** consumed by
@@ -146,6 +129,10 @@ These three fields are always declared first in every event struct.
 Adding new optional fields after the mandatory base is permitted; removing or
 reordering the mandatory base fields is a breaking change.
 
+Fan-out group events (`FanoutStreamCreated`, `FanoutStreamCanceled`) declare
+`fanout_id: u64` in place of `stream_id`; `actor` and `timestamp` keep their
+positions.
+
 ### Event-specific fields the indexer reads
 
 | Event | Fields consumed by indexer |
@@ -158,6 +145,8 @@ reordering the mandatory base fields is a breaking change.
 | `StreamResumed` | `sender`, `resumed_at` |
 | `StreamTransferred` | `old_recipient`, `new_recipient` |
 | `ClawbackExecuted` | `amount`, `recipient` |
+| `FanoutStreamCreated` | `sender`, `token`, `total_amount`, `start_time`, `end_time`, `stream_ids` |
+| `FanoutStreamCanceled` | `sender`, `refunded_amount` |
 
 ### Event topic keys (stable)
 
@@ -177,6 +166,16 @@ Events are published under the two-symbol topic `("Stream", <name>)`:
 
 The indexer routes events by `topic[1]`.  These strings must not change.
 
+Fan-out group events use their own `"Fanout"` topic prefix so they are never
+mistaken for a stream-level action.  The per-child `StreamCreated` and
+`StreamCanceled` events keep the `"Stream"` topics above and are the source of
+truth for child stream state:
+
+| Event struct | topic[0] | topic[1] |
+| --- | --- | --- |
+| `FanoutStreamCreated` | `"Fanout"` | `"Created"` |
+| `FanoutStreamCanceled` | `"Fanout"` | `"Canceled"` |
+
 ---
 
 ## Event emission ordering guarantee
@@ -184,6 +183,13 @@ The indexer routes events by `topic[1]`.  These strings must not change.
 Within a single Soroban transaction the contract emits events in the following
 fixed order.  The indexer relies on this ordering to reconstruct the committed
 action **exactly once** without double-counting.
+
+### `create_stream()` / `create_split_stream()` (Stream creation escrow)
+
+1. **Token transfer / Escrow**: Tokens are transferred from `sender` to `contract_address` (`total_amount`). The underlying token contract emits its transfer event first.
+2. **State persistence**: `DataKey::NextStreamId` is incremented and `DataKey::Stream(next_id)` is committed to persistent storage.
+3. `StreamCreated`: Emitted **after** escrowed token transfer and storage persistence succeed (one per child stream for split streams). The indexer reconstructs the initial stream state (`sender`, `recipient`, `token`, `total_amount`, `start_time`, `end_time`, `cliff_seconds`, `vesting_type`, `min_claim_interval_seconds`, `metadata`) **exactly once**.
+4. **Failure atomicity**: If the sender balance is insufficient, authorization fails, or any validation fails before storage, the invocation reverts atomically. Zero contract events are emitted, no stream ID is consumed, and escrowed balances remain unchanged.
 
 ### `claim()` call
 
@@ -198,12 +204,42 @@ No other events are emitted by a successful `claim()` call (unless the
 call is first rejected by the rate-limiter, in which case `ClaimThrottled` is
 emitted and both `StreamClaimed` and `StreamCompleted` are suppressed).
 
+#### `StreamClaimed` as the authoritative partial-claim record
+
+`StreamClaimed` is a self-describing record of a single committed claim. Its
+event-specific fields are:
+
+| Field | Meaning |
+| --- | --- |
+| `amount` | The recipient payout transferred to the recipient by **this** call. |
+| `claimed_amount` | The cumulative claimed balance **after** this call succeeds. |
+
+A partial claim is a "one-unit claim followed by the remaining claim": the
+recipient first pulls out a small amount, then claims the rest. Each successful
+call emits exactly one `StreamClaimed`, so an indexer that never reads contract
+storage reconstructs the committed payout by summing the `amount` fields and reads
+the resulting balance from the latest `claimed_amount` — the two agree event by
+event, so nothing is missed or double-counted. `StreamCompleted` carries only
+`total_amount` and must never be used as a payout amount. Because `claim()`
+publishes `StreamClaimed` only after the token transfer and the accounting update
+both succeed, a claim whose payout fails after the recipient has authorized
+reverts the whole transaction: no `StreamClaimed` is emitted and `claimed_amount`
+is not advanced, so the indexer records exactly the payouts that actually happened.
+
+This event-only reconstruction is tested by
+`test_1137_events_reconstruct_partial_claim_state_exactly_once` in
+`contracts/src/test.rs`; the underlying claim mechanics and the failed-payout
+rollback are covered by `test_1138_one_unit_claim_then_remaining_claim` and
+`test_1138_transfer_failure_after_authorization_rolls_back`.
+
 ### Other entry points (one event each)
 
 | Entry point | Event emitted |
 | --- | --- |
 | `create_stream` / `create_split_stream` | `StreamCreated` (one per child for split) |
+| `create_fanout_stream` | `StreamCreated` (one per child) + `FanoutStreamCreated` |
 | `cancel` | `StreamCanceled` |
+| `cancel_fanout_stream` | `StreamCanceled` (one per unsettled child) + `FanoutStreamCanceled` |
 | `pause_stream` | `StreamPaused` |
 | `resume_stream` | `StreamResumed` |
 | `transfer_stream` | `StreamTransferred` |

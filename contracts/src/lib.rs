@@ -5,10 +5,11 @@ mod errors;
 use crate::templates::{StreamTemplate, TemplateCreated};
 use errors::ContractError;
 pub mod dao;
+pub mod fanout;
 pub mod templates;
 use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short, token::Client as TokenClient, Address, Env,
-    Map, String, Vec,
+    Map, String, Symbol, TryFromVal, Val, Vec,
 };
 
 // ---------------------------------------------------------------------------
@@ -236,6 +237,13 @@ pub struct StreamCreated {
 }
 
 /// Emitted each time a recipient successfully claims vested tokens.
+///
+/// This event is the authoritative, self-describing record of a single committed
+/// claim. `amount` is the recipient payout for this call and `claimed_amount` is
+/// the cumulative claimed balance after the call. Across a partial claim (a
+/// one-unit claim followed by the remaining claim) the indexer reconstructs the
+/// payout by summing the `amount` fields and reads the resulting balance from the
+/// latest `claimed_amount`; it must never derive a payout from `StreamCompleted`.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamClaimed {
@@ -541,6 +549,27 @@ impl StellarStreamContract {
         )
     }
 
+    /// Creates a stream and escrows exactly `total_amount` tokens from `sender`.
+    ///
+    /// # Escrow amount boundaries
+    ///
+    /// | `total_amount` | Result |
+    /// |---|---|
+    /// | `<= 0` (including `0` and `i128::MIN`) | panics with `"total_amount must be positive"`; nothing is transferred and no stream record is written |
+    /// | `1` | accepted — the smallest representable escrow; vesting floor-rounds to `0` until `end_time` |
+    /// | `2 ..= i128::MAX` | accepted when the sender's balance covers it; vesting is exact at every point of the schedule (see [`vested_amount`]) |
+    /// | greater than the sender's balance | panics with `"insufficient sender balance"` before any transfer |
+    ///
+    /// # Failure ordering (escrow vs. storage)
+    ///
+    /// The token transfer is attempted **before** any stream state is written.
+    /// If either the balance pre-check or the transfer itself fails, the whole
+    /// invocation is rolled back by the host: no `Stream` record, no
+    /// `NextStreamId` increment, and no balance movement survive.  Callers can
+    /// therefore treat a failed creation as having had no effect at all.
+    ///
+    /// `create_stream_from_template` shares this behavior; `create_split_stream`
+    /// has the additional `allocations == total_amount` rule documented there.
     #[allow(clippy::too_many_arguments)]
     pub fn create_stream(
         env: Env,
@@ -568,6 +597,21 @@ impl StellarStreamContract {
         )
     }
 
+    /// Creates a parent stream id plus one vesting child stream per recipient,
+    /// escrowing exactly `total_amount` tokens from `sender`.
+    ///
+    /// # Allocation boundaries
+    ///
+    /// | Condition | Result |
+    /// |---|---|
+    /// | `recipients` is empty | panics with `"recipients must not be empty"` |
+    /// | any single allocation `<= 0` | panics with `"allocation must be positive"` |
+    /// | allocations sum to less or more than `total_amount` | panics with `"allocations must equal total_amount"` |
+    /// | allocations sum overflows `i128` | panics with `"allocations must equal total_amount"` — the running total is checked, so it can never wrap into a value that satisfies the equality test |
+    ///
+    /// Validation happens in the same invocation as the escrow transfer, so a
+    /// rejected split reverts the transfer: no tokens move, no child `Stream`
+    /// record is persisted, and `NextStreamId` is not advanced.
     pub fn create_split_stream(
         env: Env,
         sender: Address,
@@ -623,7 +667,14 @@ impl StellarStreamContract {
             if allocation <= 0 {
                 panic!("allocation must be positive");
             }
-            allocated_total += allocation;
+            // Checked accumulation: a sum that cannot be represented in `i128`
+            // is not a valid allocation set, so it must fail with the same
+            // defined error as any other mismatch instead of wrapping (which
+            // under `overflow-checks = false` could satisfy the equality test
+            // below and escrow more than `total_amount`).
+            allocated_total = allocated_total
+                .checked_add(allocation)
+                .expect("allocations must equal total_amount");
 
             next_id += 1;
             let child_stream_id = next_id;
@@ -695,6 +746,39 @@ impl StellarStreamContract {
             .unwrap_or_else(|| Vec::<u64>::new(&env))
     }
 
+    // -----------------------------------------------------------------------
+    // Multi-recipient fan-out streams (#674)
+    //
+    // Thin entry points; the implementation and the FanoutDataKey layout live
+    // in `fanout.rs`.  A fan-out funds N ordinary streams with one transfer
+    // and cancels them all-or-none.
+    // -----------------------------------------------------------------------
+
+    /// Creates one stream per recipient from a single funding transfer.
+    /// See [`fanout::create_fanout_stream`] for validation rules (max 10
+    /// recipients, positive allocations, exact-sum funding).
+    pub fn create_fanout_stream(
+        env: Env,
+        sender: Address,
+        recipients: Vec<(Address, u64)>,
+        asset: Address,
+        duration: u64,
+    ) -> u64 {
+        fanout::create_fanout_stream(&env, sender, recipients, asset, duration)
+    }
+
+    /// Cancels every sub-stream of the fan-out and refunds the unvested
+    /// remainder to the sender in the same transaction.  Returns the total
+    /// refunded.  Repeated calls are no-ops that refund nothing further.
+    pub fn cancel_fanout_stream(env: Env, fanout_id: u64, sender: Address) -> i128 {
+        fanout::cancel_fanout_stream(&env, fanout_id, sender)
+    }
+
+    /// Returns the fan-out parent record, including all sub-stream IDs.
+    pub fn get_fanout_stream(env: Env, fanout_id: u64) -> fanout::FanoutStream {
+        fanout::read_fanout(&env, fanout_id)
+    }
+
     pub fn get_stream(env: Env, stream_id: u64) -> Stream {
         read_stream(&env, stream_id)
     }
@@ -714,17 +798,45 @@ impl StellarStreamContract {
             .unwrap_or(0)
     }
 
+    /// Returns the amount of tokens the recipient may claim at `at_time`.
+    ///
+    /// # Boundary / edge behavior
+    ///
+    /// | Condition | Result |
+    /// |---|---|
+    /// | `at_time < start_time` | `0` — nothing has vested yet (before the cliff too) |
+    /// | `at_time == start_time` | `0` — the stream has just begun; zero elapsed |
+    /// | `at_time` within `[start_time, end_time)` | linear fraction of `total_amount`, floor-rounded to the nearest integer token unit |
+    /// | `at_time >= end_time` | `total_amount - claimed_amount` — fully vested; clamped so it never exceeds the remaining balance |
+    /// | stream is **canceled** | `cancel()` sets `end_time` and `total_amount` to the vested amount at cancel time, so this function automatically returns at most what was vested then |
+    /// | stream is **paused** | vesting is frozen at `pause_started_at`; `at_time` beyond that point still returns the paused vested amount |
+    ///
+    /// # Rounding
+    ///
+    /// Vesting uses integer (floor) division: `total_amount * elapsed / duration`.
+    /// Rounding applies to cumulative vesting, not separately to each claim.
+    /// Repeated partial claims subtract the exact cumulative `claimed_amount`;
+    /// they do not accumulate additional rounding loss. The final remainder is
+    /// claimable at `end_time`.
+    ///
+    /// # Arithmetic safety
+    ///
+    /// The subtraction `vested - claimed_amount` is performed with `checked_sub` and
+    /// saturates to `0` on underflow, so the return value is always non-negative.
     pub fn claimable(env: Env, stream_id: u64, at_time: u64) -> i128 {
         let stream = read_stream(&env, stream_id);
         let vested = vested_amount(&stream, at_time);
-        let claimable = vested - stream.claimed_amount;
-        if claimable < 0 {
-            0
-        } else {
-            claimable
-        }
+        vested
+            .checked_sub(stream.claimed_amount)
+            .unwrap_or(0)
+            .max(0)
     }
 
+    /// Batch variant of [`claimable`].  Returns a map of stream_id → claimable
+    /// amount for up to 20 stream IDs at once.  Unknown stream IDs map to `0`.
+    ///
+    /// Applies the same edge-case rules as [`claimable`]: floor rounding,
+    /// saturating-to-zero `checked_sub`, and cancel/pause clamping.
     pub fn get_claimable_batch(env: Env, stream_ids: Vec<u64>, at_time: u64) -> Map<u64, i128> {
         if stream_ids.len() > 20 {
             panic!("too many stream ids");
@@ -736,12 +848,10 @@ impl StellarStreamContract {
             let amount = match stream_opt {
                 Some(stream) => {
                     let vested = vested_amount(&stream, at_time);
-                    let claimable = vested - stream.claimed_amount;
-                    if claimable < 0 {
-                        0
-                    } else {
-                        claimable
-                    }
+                    vested
+                        .checked_sub(stream.claimed_amount)
+                        .unwrap_or(0)
+                        .max(0)
                 }
                 None => 0,
             };
@@ -774,6 +884,24 @@ impl StellarStreamContract {
     /// The indexer reconstructs the committed action exactly once by processing
     /// `StreamClaimed` first.  `StreamCompleted` is a secondary signal; the
     /// indexer must not double-count the amount from both events.
+    ///
+    /// For a partial claim (one-unit claim followed by the remaining claim) each
+    /// successful call emits exactly one `StreamClaimed`, whose `amount` is that
+    /// call's recipient payout and whose `claimed_amount` is the committed
+    /// balance after it.  Because `StreamClaimed` is published only after the
+    /// token transfer and the accounting update both succeed, a payout that fails
+    /// after the recipient has already authorized reverts the whole call and
+    /// emits no event, so the indexer reconstructs exactly the payouts that
+    /// actually happened and no phantom claim for a rolled-back one.
+    ///
+    /// # Boundary / edge behavior
+    ///
+    /// | Condition | Result |
+    /// |---|---|
+    /// | `amount <= 0` (including `0` and `i128::MIN`) | panics with `"amount must be positive"`; state and balances unchanged |
+    /// | `amount > claimable` (including `0` vested before start/cliff) | panics with `"amount exceeds claimable"`; state and balances unchanged |
+    /// | `amount` in `1..=claimable` | transfers `amount` integer token units, updates `claimed_amount` via `checked_add`, emits `StreamClaimed` (and `StreamCompleted` if `claimed_amount >= total_amount`) |
+    /// | token transfer fails after recipient authorization | transaction reverts atomically; `claimed_amount`, `last_claim_time`, balances, and events are unchanged |
     pub fn claim(
         env: Env,
         stream_id: u64,
@@ -836,7 +964,10 @@ impl StellarStreamContract {
 
         token_client.transfer(&contract_address, &recipient, &amount);
 
-        stream.claimed_amount += amount;
+        stream.claimed_amount = stream
+            .claimed_amount
+            .checked_add(amount)
+            .expect("claimed amount overflow");
         stream.last_claim_time = now;
         env.storage()
             .persistent()
@@ -884,51 +1015,7 @@ impl StellarStreamContract {
         }
 
         let now = env.ledger().timestamp();
-        stream.canceled = true;
-
-        let vested = vested_amount(&stream, now);
-        let sender_refund = stream.total_amount - vested;
-
-        let min_end = if now > stream.start_time {
-            now
-        } else {
-            stream.start_time
-        };
-        if min_end < stream.end_time {
-            stream.end_time = min_end;
-            stream.total_amount = vested;
-        }
-
-        if sender_refund > 0 {
-            let is_native = stream.token.to_string() == String::from_str(&env, NATIVE_SENTINEL);
-            let actual_token = if is_native {
-                env.storage()
-                    .instance()
-                    .get(&DataKey::NativeToken)
-                    .unwrap_or_else(|| panic!("not initialized"))
-            } else {
-                stream.token.clone()
-            };
-            let token_client = TokenClient::new(&env, &actual_token);
-            let contract_address = env.current_contract_address();
-
-            token_client.transfer(&contract_address, &sender, &sender_refund);
-        }
-
-        env.storage()
-            .persistent()
-            .set(&DataKey::Stream(stream_id), &stream);
-
-        env.events().publish(
-            (symbol_short!("Stream"), symbol_short!("Canceled")),
-            StreamCanceled {
-                stream_id,
-                actor: sender.clone(),
-                timestamp: now,
-                sender,
-                refunded_amount: sender_refund,
-            },
-        );
+        settle_cancel(&env, stream_id, &mut stream, &sender, now);
     }
 
     pub fn transfer_stream(env: Env, stream_id: u64, new_recipient: Address) {
@@ -1047,7 +1134,7 @@ impl StellarStreamContract {
         let mut stream = read_stream(&env, stream_id);
         let now = env.ledger().timestamp();
         let vested = vested_amount(&stream, now);
-        let unclaimed_vested = vested - stream.claimed_amount;
+        let unclaimed_vested = vested.checked_sub(stream.claimed_amount).unwrap_or(0).max(0);
 
         let actual_clawback = if amount > unclaimed_vested {
             unclaimed_vested
@@ -1069,7 +1156,10 @@ impl StellarStreamContract {
             let contract_address = env.current_contract_address();
             token_client.transfer(&contract_address, &admin, &actual_clawback);
 
-            stream.claimed_amount += actual_clawback;
+            stream.claimed_amount = stream
+                .claimed_amount
+                .checked_add(actual_clawback)
+                .expect("claimed amount overflow");
             env.storage()
                 .persistent()
                 .set(&DataKey::Stream(stream_id), &stream);
@@ -1201,6 +1291,110 @@ impl StellarStreamContract {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Validates the token allowlist for a newly created stream or fan-out and
+/// resolves the native sentinel in one pass, so a creation pays for the
+/// `Address::to_string()` conversion only once.
+///
+/// Test builds tolerate an empty allowlist so fixtures can use bare token
+/// addresses; production builds always require a listed token.
+pub(crate) fn validate_and_resolve_token(env: &Env, token: &Address) -> Address {
+    let is_native = token.to_string() == String::from_str(env, NATIVE_SENTINEL);
+
+    if !is_native {
+        let allowed_tokens: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::AllowedTokens)
+            .unwrap_or_else(|| Vec::new(env));
+        #[cfg(not(any(test, feature = "testutils")))]
+        if !allowed_tokens.contains(token) {
+            panic!("ContractError::TokenNotAllowed");
+        }
+        #[cfg(any(test, feature = "testutils"))]
+        if !allowed_tokens.is_empty() && !allowed_tokens.contains(token) {
+            panic!("ContractError::TokenNotAllowed");
+        }
+    }
+
+    if is_native {
+        env.storage()
+            .instance()
+            .get(&DataKey::NativeToken)
+            .unwrap_or_else(|| panic!("not initialized"))
+    } else {
+        token.clone()
+    }
+}
+
+/// Resolves the native sentinel (`GAAAA...WHF`) to the configured XLM SAC
+/// address.  Every other address is returned unchanged.
+pub(crate) fn resolve_token(env: &Env, token: &Address) -> Address {
+    if token.to_string() == String::from_str(env, NATIVE_SENTINEL) {
+        env.storage()
+            .instance()
+            .get(&DataKey::NativeToken)
+            .unwrap_or_else(|| panic!("not initialized"))
+    } else {
+        token.clone()
+    }
+}
+
+/// Shared cancel settlement used by both `cancel` and `cancel_fanout_stream`.
+///
+/// Freezes vesting at `now`, refunds the unvested remainder to `sender`, writes
+/// the shrunk stream back, and emits `StreamCanceled`.  Returns the refunded
+/// amount.  Callers must have verified that the sender owns the stream and that
+/// it is not already canceled.
+///
+/// Keeping this in one place is deliberate: a fan-out cancel must settle its
+/// children with exactly the same rules as a standalone cancel, and two copies
+/// of the vesting math would drift apart.
+pub(crate) fn settle_cancel(
+    env: &Env,
+    stream_id: u64,
+    stream: &mut Stream,
+    sender: &Address,
+    now: u64,
+) -> i128 {
+    stream.canceled = true;
+
+    let vested = vested_amount(stream, now);
+    let sender_refund = stream.total_amount.checked_sub(vested).unwrap_or(0).max(0);
+
+    let min_end = if now > stream.start_time {
+        now
+    } else {
+        stream.start_time
+    };
+    if min_end < stream.end_time {
+        stream.end_time = min_end;
+        stream.total_amount = vested;
+    }
+
+    if sender_refund > 0 {
+        let actual_token = resolve_token(env, &stream.token);
+        let token_client = TokenClient::new(env, &actual_token);
+        token_client.transfer(&env.current_contract_address(), sender, &sender_refund);
+    }
+
+    env.storage()
+        .persistent()
+        .set(&DataKey::Stream(stream_id), stream);
+
+    env.events().publish(
+        (symbol_short!("Stream"), symbol_short!("Canceled")),
+        StreamCanceled {
+            stream_id,
+            actor: sender.clone(),
+            timestamp: now,
+            sender: sender.clone(),
+            refunded_amount: sender_refund,
+        },
+    );
+
+    sender_refund
+}
+
 #[allow(clippy::too_many_arguments)]
 fn create_stream_with_config(
     env: &Env,
@@ -1224,31 +1418,7 @@ fn create_stream_with_config(
         panic!("end_time must be greater than start_time");
     }
 
-    let is_native = token.to_string() == String::from_str(env, NATIVE_SENTINEL);
-    if !is_native {
-        let allowed_tokens: Vec<Address> = env
-            .storage()
-            .instance()
-            .get(&DataKey::AllowedTokens)
-            .unwrap_or_else(|| Vec::new(env));
-        #[cfg(not(any(test, feature = "testutils")))]
-        if !allowed_tokens.contains(&token) {
-            panic!("ContractError::TokenNotAllowed");
-        }
-        #[cfg(any(test, feature = "testutils"))]
-        if !allowed_tokens.is_empty() && !allowed_tokens.contains(&token) {
-            panic!("ContractError::TokenNotAllowed");
-        }
-    }
-
-    let actual_token = if is_native {
-        env.storage()
-            .instance()
-            .get(&DataKey::NativeToken)
-            .unwrap_or_else(|| panic!("not initialized"))
-    } else {
-        token.clone()
-    };
+    let actual_token = validate_and_resolve_token(env, &token);
     let token_client = TokenClient::new(env, &actual_token);
     let sender_balance = token_client.balance(&sender);
     if sender_balance < total_amount {
@@ -1321,13 +1491,98 @@ fn read_template(env: &Env, template_id: u64) -> StreamTemplate {
         .unwrap_or_else(|| panic!("template not found"))
 }
 
-fn read_stream(env: &Env, stream_id: u64) -> Stream {
-    env.storage()
+pub(crate) fn read_stream(env: &Env, stream_id: u64) -> Stream {
+    let key = DataKey::Stream(stream_id);
+    let fields: Map<Symbol, Val> = env
+        .storage()
         .persistent()
-        .get(&DataKey::Stream(stream_id))
-        .unwrap_or_else(|| panic!("stream not found"))
+        .get(&key)
+        .unwrap_or_else(|| panic!("stream not found"));
+    Stream {
+        sender: read_stream_field(env, &fields, "sender"),
+        recipient: read_stream_field(env, &fields, "recipient"),
+        token: read_stream_field(env, &fields, "token"),
+        total_amount: read_stream_field(env, &fields, "total_amount"),
+        claimed_amount: read_stream_field(env, &fields, "claimed_amount"),
+        start_time: read_stream_field(env, &fields, "start_time"),
+        end_time: read_stream_field(env, &fields, "end_time"),
+        cliff_seconds: read_stream_field_or(env, &fields, "cliff_seconds", 0),
+        vesting_type: read_stream_field_or(
+            env,
+            &fields,
+            "vesting_type",
+            String::from_str(env, "linear"),
+        ),
+        min_claim_interval_seconds: read_stream_field_or(
+            env,
+            &fields,
+            "min_claim_interval_seconds",
+            0,
+        ),
+        last_claim_time: read_stream_field_or(env, &fields, "last_claim_time", 0),
+        canceled: read_stream_field_or(env, &fields, "canceled", false),
+        paused: read_stream_field_or(env, &fields, "paused", false),
+        pause_started_at: read_stream_field_or(env, &fields, "pause_started_at", None),
+        metadata: read_stream_field_or(env, &fields, "metadata", None),
+    }
 }
 
+fn read_stream_field<T>(env: &Env, fields: &Map<Symbol, Val>, name: &str) -> T
+where
+    T: TryFromVal<Env, Val>,
+{
+    let value: Val = fields
+        .get(Symbol::new(env, name))
+        .unwrap_or_else(|| panic!("invalid stream"));
+    T::try_from_val(env, &value).unwrap_or_else(|_| panic!("invalid stream"))
+}
+
+fn read_stream_field_or<T>(env: &Env, fields: &Map<Symbol, Val>, name: &str, default: T) -> T
+where
+    T: TryFromVal<Env, Val>,
+{
+    match fields.get(Symbol::new(env, name)) {
+        Some(value) => T::try_from_val(env, &value).unwrap_or_else(|_| panic!("invalid stream")),
+        None => default,
+    }
+}
+
+/// Computes the gross amount vested for `stream` as of `at_time` (before
+/// subtracting already-claimed tokens).
+///
+/// # Boundary / edge behavior
+///
+/// | Condition | Result |
+/// |---|---|
+/// | `at_time < start_time + cliff_seconds` | `0` — cliff not yet reached |
+/// | `at_time` in `[start_time, end_time)` | `total_amount * elapsed / duration`, floor-rounded |
+/// | `at_time >= end_time` | `total_amount` — stream fully vested; clamped |
+/// | `total_duration == 0` | `0` — degenerate stream guard (prevents divide-by-zero) |
+/// | `total_amount == 1` | `0` until `at_time == end_time`, then `1` (floor rounding) |
+/// | `total_amount == i128::MAX` | the exact floor quotient — vesting is never truncated to `0` |
+/// | stream is **paused** | `at_time` is overridden by `pause_started_at` so vesting is frozen |
+///
+/// # Rounding
+///
+/// Uses integer (floor) division of cumulative vesting. Less than one base
+/// token unit is deferred at an intermediate timestamp, regardless of the
+/// number of claims. At `end_time` the full total is vested.
+///
+/// # Arithmetic safety
+///
+/// `total_amount * elapsed / duration` is evaluated as
+/// `(total_amount / duration) * elapsed + (total_amount % duration) * elapsed / duration`
+/// so the intermediate product never has to be represented.  Because
+/// `elapsed <= duration` for every input:
+///
+/// * `(total_amount / duration) * elapsed <= total_amount`, so it fits `i128`;
+/// * `(total_amount % duration) * elapsed < duration²  <= 2¹²⁸`, so it fits `u128`.
+///
+/// The result is therefore the exact floor quotient for **every** amount up to
+/// and including `i128::MAX`, and it is always `<= total_amount`.  Earlier
+/// builds computed `total_amount.checked_mul(elapsed).unwrap_or(0)`, which made
+/// any amount large enough to overflow the product vest as `0` for the whole
+/// life of the stream — an escrowed-but-never-claimable stream.  See #1124.
 fn vested_amount(stream: &Stream, at_time: u64) -> i128 {
     let effective_now = if stream.paused {
         stream.pause_started_at.unwrap_or(at_time)
@@ -1348,12 +1603,32 @@ fn vested_amount(stream: &Stream, at_time: u64) -> i128 {
     let elapsed = effective_time.saturating_sub(stream.start_time);
     let total_duration = stream.end_time.saturating_sub(stream.start_time);
 
-    if total_duration == 0 {
+    // Degenerate guards: a zero-length window has no schedule to prorate
+    // against, and a non-positive amount has nothing to vest.
+    if total_duration == 0 || stream.total_amount <= 0 {
         return 0;
     }
 
-    stream.total_amount.checked_mul(elapsed as i128).unwrap_or(0) / (total_duration as i128)
+    let total = stream.total_amount;
+    let duration = total_duration as i128;
+    let whole = total / duration;
+    let remainder = total % duration;
+
+    let whole_part = whole
+        .checked_mul(elapsed as i128)
+        .expect("vested amount overflow");
+    let fraction_part = ((remainder as u128)
+        .checked_mul(elapsed as u128)
+        .expect("vested fraction overflow")
+        / (total_duration as u128)) as i128;
+
+    whole_part
+        .checked_add(fraction_part)
+        .expect("vested amount overflow")
 }
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod claimable_events_test;
