@@ -256,6 +256,24 @@ assumes — investigate before trusting the webhook health signal in production.
 The check prints only counts, never payloads, stream IDs, or the destination
 URL, so its output is safe to keep in a CI log.
 
+### Queue count collection boundaries
+
+Run `npx vitest run src/services/webhookQueueStats.collection.test.ts` for the
+focused count-collection regression. It executes the production query against
+an in-memory SQLite fixture and simulates a worker atomically moving a delivery
+to dead letters immediately after the delivery read. A single SQL statement
+keeps both counts at that read's database snapshot; the next collection sees the
+committed transition. The fixture also checks exact retry-time boundaries,
+dead-letter-only queues, and empty aggregate results. No network or funds are used.
+
+This covers the count-consistency portion of #1706. The current API still lacks
+public `asOf` metadata and a `partialData` signal for unavailable partitions.
+Those end-to-end assertions require the snapshot API proposed in #1770 to be
+integrated; #1762 separately proposes snapshot outcome/reference metadata.
+The boundary regression should be retained when integrating that work. It does
+not claim that the separate monitoring reader or a multi-statement worker
+transition is made atomic by this change.
+
 ## Backend CI Configuration
 
 The `Backend CI` workflow (`.github/workflows/backend-ci.yml`) runs the
