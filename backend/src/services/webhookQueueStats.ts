@@ -9,6 +9,10 @@ import { getDb } from "./db";
  * exactly one thing everywhere.
  */
 export interface WebhookQueueStats {
+  /** Unix second at which this snapshot was collected. */
+  asOf: number;
+  /** True when the snapshot could not be collected completely. */
+  partialData: boolean;
   /** Deliveries that have not reached a terminal success/failure state. */
   pending: number;
   /** Pending deliveries whose retry window has elapsed (worker should pick these up). */
@@ -58,41 +62,60 @@ function toCount(value: unknown): number {
  */
 export function getWebhookQueueStats(): WebhookQueueStats {
   const db = getDb();
-  const now = Math.floor(Date.now() / 1000);
+  const asOf = Math.floor(Date.now() / 1000);
 
-  const row = db
-    .prepare(
-      `SELECT
-         SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
-         SUM(CASE WHEN status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?)
-                  THEN 1 ELSE 0 END) AS due_now,
-         SUM(CASE WHEN status = 'pending' AND next_retry_at > ? THEN 1 ELSE 0 END) AS scheduled_retries,
-         SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS delivered
-       FROM webhook_deliveries`,
-    )
-    .get(now, now) as
-    | {
-        pending: number | null;
-        due_now: number | null;
-        scheduled_retries: number | null;
-        delivered: number | null;
-      }
-    | undefined;
+  try {
+    const snapshot = db.transaction(() => {
+      const row = db
+        .prepare(
+          `SELECT
+             SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+             SUM(CASE WHEN status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?)
+                      THEN 1 ELSE 0 END) AS due_now,
+             SUM(CASE WHEN status = 'pending' AND next_retry_at > ? THEN 1 ELSE 0 END) AS scheduled_retries,
+             SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS delivered
+           FROM webhook_deliveries`,
+        )
+        .get(asOf, asOf) as
+        | {
+            pending: number | null;
+            due_now: number | null;
+            scheduled_retries: number | null;
+            delivered: number | null;
+          }
+        | undefined;
 
-  const deadRow = db
-    .prepare(`SELECT COUNT(*) AS count FROM webhook_dead_letters`)
-    .get() as { count: number } | undefined;
+      const deadRow = db
+        .prepare(`SELECT COUNT(*) AS count FROM webhook_dead_letters`)
+        .get() as { count: number } | undefined;
 
-  const stats: WebhookQueueStats = {
-    pending: toCount(row?.pending),
-    dueNow: toCount(row?.due_now),
-    scheduledRetries: toCount(row?.scheduled_retries),
-    delivered: toCount(row?.delivered),
-    deadLetters: toCount(deadRow?.count),
-    total: 0,
-  };
-  stats.total = stats.pending + stats.delivered + stats.deadLetters;
-  return stats;
+      const stats: WebhookQueueStats = {
+        asOf,
+        partialData: false,
+        pending: toCount(row?.pending),
+        dueNow: toCount(row?.due_now),
+        scheduledRetries: toCount(row?.scheduled_retries),
+        delivered: toCount(row?.delivered),
+        deadLetters: toCount(deadRow?.count),
+        total: 0,
+      };
+      stats.total = stats.pending + stats.delivered + stats.deadLetters;
+      return stats;
+    })();
+
+    return snapshot;
+  } catch {
+    return {
+      asOf,
+      partialData: true,
+      pending: 0,
+      dueNow: 0,
+      scheduledRetries: 0,
+      delivered: 0,
+      deadLetters: 0,
+      total: 0,
+    };
+  }
 }
 
 /**
@@ -117,6 +140,13 @@ export function evaluateWebhookMonitoring(
     expected: stats.dueNow + stats.scheduledRetries,
     actual: stats.pending,
     pass: stats.pending === stats.dueNow + stats.scheduledRetries,
+  });
+
+  checks.push({
+    name: "partialData == false",
+    expected: false,
+    actual: stats.partialData,
+    pass: stats.partialData === false,
   });
 
   checks.push({

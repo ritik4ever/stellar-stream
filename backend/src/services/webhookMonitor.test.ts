@@ -15,6 +15,8 @@ const TEST_DB_PATH = path.join(__dirname, "..", "..", "data", "webhook-monitor-t
 const DESTINATION = "https://receiver.internal.example/hook";
 
 const EMPTY: Omit<WebhookQueueSnapshot, "destinationConfigured"> = {
+  asOf: 0,
+  partialData: false,
   pending: 0,
   dueNow: 0,
   scheduledRetries: 0,
@@ -28,7 +30,13 @@ describe("classifyWebhookOutcome", () => {
 
     expect(signal.outcome).toBe("success");
     expect(signal.outcomeCode).toBe(WEBHOOK_OUTCOME_CODES.success);
-    expect(signal.counts).toEqual(EMPTY);
+    expect(signal.counts).toEqual({
+      pending: 0,
+      dueNow: 0,
+      scheduledRetries: 0,
+      deadLetters: 0,
+      delivered: 0,
+    });
   });
 
   it("reports transient_delay while retries are still within budget", () => {

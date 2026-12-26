@@ -150,11 +150,29 @@ describe("webhook monitoring smoke check", () => {
     );
   });
 
+  it("reports an as-of timestamp and complete snapshot", () => {
+    queueDelivery({});
+
+    const stats = getWebhookQueueStats();
+
+    expect(stats.asOf).toBeGreaterThan(0);
+    expect(stats.partialData).toBe(false);
+  });
+
+  it("marks the snapshot partial when queue collection fails", () => {
+    getDb().close();
+
+    const stats = getWebhookQueueStats();
+
+    expect(stats.partialData).toBe(true);
+    expect(stats.pending).toBe(0);
+  });
+
   it("keeps the structural invariants true on an empty queue", () => {
     const verdict = evaluateWebhookMonitoring();
 
     expect(verdict.pass).toBe(true);
-    expect(verdict.checks).toHaveLength(2);
+    expect(verdict.checks).toHaveLength(3);
     expect(verdict.stats.total).toBe(0);
   });
 });
