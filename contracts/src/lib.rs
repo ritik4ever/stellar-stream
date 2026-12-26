@@ -105,8 +105,9 @@ const MAX_TEMPLATES_PER_SENDER: u32 = 10;
 //     `Stream` OR when a `DataKey` variant is renumbered.
 //   • Never reuse a version number.
 //   • Version 1 represents the initial layout (sender … metadata).
+//   • Version 2 adds `vested_before_topup` for active stream top-ups.
 // ---------------------------------------------------------------------------
-pub const STREAM_LAYOUT_VERSION: u32 = 1;
+pub const STREAM_LAYOUT_VERSION: u32 = 2;
 
 // ---------------------------------------------------------------------------
 // Stream struct
@@ -131,6 +132,7 @@ pub struct Stream {
     pub canceled: bool,
     pub paused: bool,
     pub pause_started_at: Option<u64>,
+    pub vested_before_topup: i128,
 
     pub metadata: Option<Map<String, String>>,
 }
@@ -357,6 +359,17 @@ pub struct StreamTransferred {
     // --- event-specific fields ---
     pub old_recipient: Address,
     pub new_recipient: Address,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamToppedUp {
+    pub stream_id: u64,
+    pub actor: Address,
+    pub timestamp: u64,
+    pub additional_amount: i128,
+    pub old_total_amount: i128,
+    pub new_total_amount: i128,
 }
 
 #[contract]
@@ -693,6 +706,7 @@ impl StellarStreamContract {
                 canceled: false,
                 paused: false,
                 pause_started_at: None,
+                vested_before_topup: 0,
                 metadata: None,
             };
 
@@ -1001,6 +1015,59 @@ impl StellarStreamContract {
         }
 
         Ok(amount)
+    }
+
+    pub fn topup_stream(env: Env, stream_id: u64, sender: Address, additional_amount: i128) {
+        if additional_amount <= 0 {
+            panic!("additional_amount must be positive");
+        }
+        let mut stream = read_stream(&env, stream_id);
+        if stream.sender != sender {
+            panic!("sender mismatch");
+        }
+        sender.require_auth();
+
+        let now = env.ledger().timestamp();
+        if stream.canceled || stream.claimed_amount >= stream.total_amount || now >= stream.end_time
+        {
+            panic!("stream completed");
+        }
+
+        let vested = vested_amount(&stream, now);
+        let old_total_amount = stream.total_amount;
+        let is_native = stream.token.to_string() == String::from_str(&env, NATIVE_SENTINEL);
+        let actual_token = if is_native {
+            env.storage()
+                .instance()
+                .get(&DataKey::NativeToken)
+                .unwrap_or_else(|| panic!("not initialized"))
+        } else {
+            stream.token.clone()
+        };
+        let token_client = TokenClient::new(&env, &actual_token);
+        if token_client.balance(&sender) < additional_amount {
+            panic!("insufficient sender balance");
+        }
+        token_client.transfer(&sender, &env.current_contract_address(), &additional_amount);
+
+        stream.vested_before_topup = vested;
+        stream.start_time = now;
+        stream.total_amount = old_total_amount.checked_add(additional_amount).unwrap();
+        env.storage()
+            .persistent()
+            .set(&DataKey::Stream(stream_id), &stream);
+
+        env.events().publish(
+            (symbol_short!("Stream"), symbol_short!("ToppedUp")),
+            StreamToppedUp {
+                stream_id,
+                actor: sender,
+                timestamp: now,
+                additional_amount,
+                old_total_amount,
+                new_total_amount: stream.total_amount,
+            },
+        );
     }
 
     pub fn cancel(env: Env, stream_id: u64, sender: Address) {
@@ -1450,6 +1517,7 @@ fn create_stream_with_config(
         canceled: false,
         paused: false,
         pause_started_at: None,
+        vested_before_topup: 0,
         metadata: metadata.clone(),
     };
 
@@ -1523,6 +1591,7 @@ pub(crate) fn read_stream(env: &Env, stream_id: u64) -> Stream {
         canceled: read_stream_field_or(env, &fields, "canceled", false),
         paused: read_stream_field_or(env, &fields, "paused", false),
         pause_started_at: read_stream_field_or(env, &fields, "pause_started_at", None),
+        vested_before_topup: read_stream_field_or(env, &fields, "vested_before_topup", 0),
         metadata: read_stream_field_or(env, &fields, "metadata", None),
     }
 }
@@ -1591,7 +1660,10 @@ fn vested_amount(stream: &Stream, at_time: u64) -> i128 {
     };
 
     if effective_now < stream.start_time.saturating_add(stream.cliff_seconds) {
-        return 0;
+        // Before any top-up this is 0; after a top-up (which resets
+        // `start_time`) the amount vested before the top-up stays vested
+        // even while the new schedule is still inside the cliff window.
+        return stream.vested_before_topup;
     }
 
     let effective_time = if effective_now >= stream.end_time {
@@ -1609,10 +1681,16 @@ fn vested_amount(stream: &Stream, at_time: u64) -> i128 {
         return 0;
     }
 
-    let total = stream.total_amount;
+    // Amount still on the (possibly reset) schedule: everything except what
+    // had already vested before the latest top-up. 0 before any top-up is
+    // subtracted, so non-topped-up streams vest exactly as upstream.
+    let scheduled_amount = stream.total_amount - stream.vested_before_topup;
+    if scheduled_amount <= 0 {
+        return stream.vested_before_topup;
+    }
     let duration = total_duration as i128;
-    let whole = total / duration;
-    let remainder = total % duration;
+    let whole = scheduled_amount / duration;
+    let remainder = scheduled_amount % duration;
 
     let whole_part = whole
         .checked_mul(elapsed as i128)
@@ -1622,8 +1700,13 @@ fn vested_amount(stream: &Stream, at_time: u64) -> i128 {
         .expect("vested fraction overflow")
         / (total_duration as u128)) as i128;
 
-    whole_part
-        .checked_add(fraction_part)
+    stream
+        .vested_before_topup
+        .checked_add(
+            whole_part
+                .checked_add(fraction_part)
+                .expect("vested amount overflow"),
+        )
         .expect("vested amount overflow")
 }
 

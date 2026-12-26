@@ -400,6 +400,17 @@
                     },
                     {
                       "key": {
+                        "symbol": "vested_before_topup"
+                      },
+                      "val": {
+                        "i128": {
+                          "hi": 0,
+                          "lo": 0
+                        }
+                      }
+                    },
+                    {
+                      "key": {
                         "symbol": "vesting_type"
                       },
                       "val": {
@@ -1802,6 +1813,17 @@
                 {
                   "key": {
                     "symbol": "total_amount"
+                  },
+                  "val": {
+                    "i128": {
+                      "hi": 0,
+                      "lo": 0
+                    }
+                  }
+                },
+                {
+                  "key": {
+                    "symbol": "vested_before_topup"
                   },
                   "val": {
                     "i128": {

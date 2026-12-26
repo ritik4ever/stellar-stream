@@ -379,6 +379,17 @@
                     },
                     {
                       "key": {
+                        "symbol": "vested_before_topup"
+                      },
+                      "val": {
+                        "i128": {
+                          "hi": 0,
+                          "lo": 0
+                        }
+                      }
+                    },
+                    {
+                      "key": {
                         "symbol": "vesting_type"
                       },
                       "val": {
@@ -1545,6 +1556,17 @@
                 },
                 {
                   "key": {
+                    "symbol": "vested_before_topup"
+                  },
+                  "val": {
+                    "i128": {
+                      "hi": 0,
+                      "lo": 0
+                    }
+                  }
+                },
+                {
+                  "key": {
                     "symbol": "vesting_type"
                   },
                   "val": {
@@ -1625,7 +1647,7 @@
             "data": {
               "vec": [
                 {
-                  "string": "caught panic 'end_time must be greater than start_time' from contract function 'Symbol(obj#503)'"
+                  "string": "caught panic 'end_time must be greater than start_time' from contract function 'Symbol(obj#511)'"
                 },
                 {
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"

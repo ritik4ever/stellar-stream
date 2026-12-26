@@ -20,5 +20,6 @@ Stream {
     pause_started_at: Some(
         1500,
     ),
+    vested_before_topup: 0,
     metadata: None,
 }

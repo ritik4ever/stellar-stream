@@ -361,6 +361,17 @@
                     },
                     {
                       "key": {
+                        "symbol": "vested_before_topup"
+                      },
+                      "val": {
+                        "i128": {
+                          "hi": 0,
+                          "lo": 0
+                        }
+                      }
+                    },
+                    {
+                      "key": {
                         "symbol": "vesting_type"
                       },
                       "val": {
@@ -1315,6 +1326,17 @@
                 },
                 {
                   "key": {
+                    "symbol": "vested_before_topup"
+                  },
+                  "val": {
+                    "i128": {
+                      "hi": 0,
+                      "lo": 0
+                    }
+                  }
+                },
+                {
+                  "key": {
                     "symbol": "vesting_type"
                   },
                   "val": {
@@ -1532,7 +1554,7 @@
             "data": {
               "vec": [
                 {
-                  "string": "caught panic 'sender mismatch' from contract function 'Symbol(obj#337)'"
+                  "string": "caught panic 'sender mismatch' from contract function 'Symbol(obj#385)'"
                 },
                 {
                   "u64": 7
@@ -1779,6 +1801,17 @@
                     "i128": {
                       "hi": 0,
                       "lo": 1000
+                    }
+                  }
+                },
+                {
+                  "key": {
+                    "symbol": "vested_before_topup"
+                  },
+                  "val": {
+                    "i128": {
+                      "hi": 0,
+                      "lo": 0
                     }
                   }
                 },
@@ -2341,6 +2374,17 @@
                 },
                 {
                   "key": {
+                    "symbol": "vested_before_topup"
+                  },
+                  "val": {
+                    "i128": {
+                      "hi": 0,
+                      "lo": 0
+                    }
+                  }
+                },
+                {
+                  "key": {
                     "symbol": "vesting_type"
                   },
                   "val": {
@@ -2678,6 +2722,17 @@
                     "i128": {
                       "hi": 0,
                       "lo": 1000
+                    }
+                  }
+                },
+                {
+                  "key": {
+                    "symbol": "vested_before_topup"
+                  },
+                  "val": {
+                    "i128": {
+                      "hi": 0,
+                      "lo": 0
                     }
                   }
                 },

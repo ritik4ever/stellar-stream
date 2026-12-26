@@ -378,6 +378,17 @@
                     },
                     {
                       "key": {
+                        "symbol": "vested_before_topup"
+                      },
+                      "val": {
+                        "i128": {
+                          "hi": 0,
+                          "lo": 0
+                        }
+                      }
+                    },
+                    {
+                      "key": {
                         "symbol": "vesting_type"
                       },
                       "val": {
@@ -1433,7 +1444,7 @@
             "data": {
               "vec": [
                 {
-                  "string": "caught panic 'sender mismatch' from contract function 'Symbol(obj#327)'"
+                  "string": "caught panic 'sender mismatch' from contract function 'Symbol(obj#329)'"
                 },
                 {
                   "u64": 1

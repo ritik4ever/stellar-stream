@@ -481,6 +481,17 @@
                     },
                     {
                       "key": {
+                        "symbol": "vested_before_topup"
+                      },
+                      "val": {
+                        "i128": {
+                          "hi": 0,
+                          "lo": 0
+                        }
+                      }
+                    },
+                    {
+                      "key": {
                         "symbol": "vesting_type"
                       },
                       "val": {
@@ -556,7 +567,7 @@
                           ]
                         },
                         "val": {
-                          "u32": 1
+                          "u32": 2
                         }
                       },
                       {
@@ -1991,7 +2002,7 @@
             "data": {
               "vec": [
                 {
-                  "string": "caught panic 'ContractError::TokenNotAllowed' from contract function 'Symbol(obj#507)'"
+                  "string": "caught panic 'ContractError::TokenNotAllowed' from contract function 'Symbol(obj#509)'"
                 },
                 {
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"

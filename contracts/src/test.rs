@@ -982,6 +982,7 @@ fn test_vested_amount_fuzz_invariants() {
         canceled: false,
         paused: false,
         pause_started_at: None,
+        vested_before_topup: 0,
         metadata: None,
     };
 
@@ -1692,6 +1693,7 @@ fn test_resume_stream_panic_on_missing_timestamp() {
         canceled: false,
         paused: true,
         pause_started_at: None,
+        vested_before_topup: 0,
         metadata: None,
     };
 
@@ -3960,6 +3962,7 @@ fn prior_build_fixture(env: &Env) -> PriorBuild<'_> {
         canceled: false,
         paused: false,
         pause_started_at: None,
+        vested_before_topup: 0,
         metadata: Some(make_metadata(env)),
     };
 
@@ -4250,6 +4253,7 @@ fn seed_legacy_stream(env: &Env, contract_id: &Address) -> (u64, Stream, Address
         canceled: false,
         paused: false,
         pause_started_at: None,
+        vested_before_topup: 0,
         metadata: None,
     };
 
@@ -8764,4 +8768,88 @@ fn test_stream_creation_escrow_events_aligned_with_state() {
     let large_event_data: StreamCreated = last_large_event.2.into_val(&env);
     assert_eq!(large_event_data.stream_id, s_large);
     assert_eq!(large_event_data.total_amount, large_amount);
+}
+
+// ---------------------------------------------------------------------------
+// Stream top-up tests (#678)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_topup_at_half_elapsed_preserves_vested_and_increases_rate() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, StellarStreamContract);
+    let client = StellarStreamContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let token = create_token(&env, &admin);
+    let token_client = token::Client::new(&env, &token);
+    token::StellarAssetClient::new(&env, &token).mint(&sender, &5000);
+
+    let stream_id = client.create_stream(&sender, &recipient, &token, &1000, &0, &1000, &0, &None);
+    assert_eq!(client.claimable(&stream_id, &500), 500);
+
+    // Top up at 50% elapsed: the 500 already vested stays vested, and the
+    // remaining 500 + additional 1000 vest over the remaining 500 seconds.
+    env.ledger().with_mut(|l| l.timestamp = 500);
+    client.topup_stream(&stream_id, &sender, &1000);
+
+    let stream = client.get_stream(&stream_id);
+    assert_eq!(stream.total_amount, 2000);
+    assert_eq!(stream.vested_before_topup, 500);
+    assert_eq!(stream.start_time, 500);
+    assert_eq!(stream.end_time, 1000);
+    assert_eq!(token_client.balance(&sender), 3000);
+    assert_eq!(token_client.balance(&contract_id), 2000);
+
+    // No retroactive vesting of the new amount, then the increased rate:
+    // 500 preserved + 1500 * elapsed / 500.
+    assert_eq!(client.claimable(&stream_id, &500), 500);
+    assert_eq!(client.claimable(&stream_id, &750), 1250);
+    assert_eq!(client.claimable(&stream_id, &1000), 2000);
+
+    let last_event = env.events().all().last().unwrap();
+    let event_data: StreamToppedUp = last_event.2.into_val(&env);
+    assert_eq!(event_data.stream_id, stream_id);
+    assert_eq!(event_data.actor, sender);
+    assert_eq!(event_data.timestamp, 500);
+    assert_eq!(event_data.additional_amount, 1000);
+    assert_eq!(event_data.old_total_amount, 1000);
+    assert_eq!(event_data.new_total_amount, 2000);
+
+    // The preserved + newly vested amount is actually claimable.
+    env.ledger().with_mut(|l| l.timestamp = 750);
+    assert_eq!(client.claim(&stream_id, &recipient, &1250), 1250);
+    assert_eq!(token_client.balance(&recipient), 1250);
+}
+
+#[test]
+fn test_topup_rejects_completed_canceled_and_non_positive() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, StellarStreamContract);
+    let client = StellarStreamContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let token = create_token(&env, &admin);
+    token::StellarAssetClient::new(&env, &token).mint(&sender, &5000);
+
+    let stream_id = client.create_stream(&sender, &recipient, &token, &1000, &0, &1000, &0, &None);
+    env.ledger().with_mut(|l| l.timestamp = 500);
+    assert!(client.try_topup_stream(&stream_id, &sender, &0).is_err());
+    assert!(client.try_topup_stream(&stream_id, &sender, &-1).is_err());
+
+    // Ended stream.
+    env.ledger().with_mut(|l| l.timestamp = 1000);
+    assert!(client.try_topup_stream(&stream_id, &sender, &100).is_err());
+
+    // Canceled stream.
+    let canceled_id =
+        client.create_stream(&sender, &recipient, &token, &1000, &1000, &2000, &0, &None);
+    client.cancel(&canceled_id, &sender);
+    assert!(client
+        .try_topup_stream(&canceled_id, &sender, &100)
+        .is_err());
 }

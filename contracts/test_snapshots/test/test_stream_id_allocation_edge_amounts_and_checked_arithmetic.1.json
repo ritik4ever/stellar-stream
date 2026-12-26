@@ -446,6 +446,17 @@
                     },
                     {
                       "key": {
+                        "symbol": "vested_before_topup"
+                      },
+                      "val": {
+                        "i128": {
+                          "hi": 0,
+                          "lo": 0
+                        }
+                      }
+                    },
+                    {
+                      "key": {
                         "symbol": "vesting_type"
                       },
                       "val": {
@@ -609,6 +620,17 @@
                         "i128": {
                           "hi": 0,
                           "lo": 999
+                        }
+                      }
+                    },
+                    {
+                      "key": {
+                        "symbol": "vested_before_topup"
+                      },
+                      "val": {
+                        "i128": {
+                          "hi": 0,
+                          "lo": 0
                         }
                       }
                     },
@@ -1813,6 +1835,17 @@
                 },
                 {
                   "key": {
+                    "symbol": "vested_before_topup"
+                  },
+                  "val": {
+                    "i128": {
+                      "hi": 0,
+                      "lo": 0
+                    }
+                  }
+                },
+                {
+                  "key": {
                     "symbol": "vesting_type"
                   },
                   "val": {
@@ -1893,7 +1926,7 @@
             "data": {
               "vec": [
                 {
-                  "string": "caught panic 'total_amount must be positive' from contract function 'Symbol(obj#395)'"
+                  "string": "caught panic 'total_amount must be positive' from contract function 'Symbol(obj#403)'"
                 },
                 {
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
@@ -2080,7 +2113,7 @@
             "data": {
               "vec": [
                 {
-                  "string": "caught panic 'total_amount must be positive' from contract function 'Symbol(obj#405)'"
+                  "string": "caught panic 'total_amount must be positive' from contract function 'Symbol(obj#413)'"
                 },
                 {
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
@@ -2757,6 +2790,17 @@
                     "i128": {
                       "hi": 0,
                       "lo": 999
+                    }
+                  }
+                },
+                {
+                  "key": {
+                    "symbol": "vested_before_topup"
+                  },
+                  "val": {
+                    "i128": {
+                      "hi": 0,
+                      "lo": 0
                     }
                   }
                 },
