@@ -1,6 +1,7 @@
 import { WebSocketServer, WebSocket } from "ws";
 import { Server as HttpServer } from "http";
 import { logger } from "../logger";
+import { ProgressBroadcastOrdering } from "./progressBroadcastOrdering";
 
 interface WebSocketMessage {
   type: string;
@@ -22,8 +23,14 @@ interface SubscribedWebSocket extends WebSocket {
 }
 
 let wss: WebSocketServer | null = null;
+const progressOrdering = new ProgressBroadcastOrdering();
+
+export function resetWebSocketProgressOrdering(): void {
+  progressOrdering.reset();
+}
 
 export function initWebSocket(server: HttpServer): void {
+  progressOrdering.reset();
   wss = new WebSocketServer({ server, path: "/api/ws" });
 
   wss.on("connection", (ws: WebSocket) => {
@@ -101,8 +108,19 @@ export function broadcastStreamProgress(
   streamId: string,
   vestedAmount: number,
   percentComplete: number,
+  timestamp = Date.now(),
 ): void {
   if (!wss) {
+    return;
+  }
+
+  if (
+    !progressOrdering.shouldBroadcast(streamId, {
+      timestamp,
+      vestedAmount,
+      percentComplete,
+    })
+  ) {
     return;
   }
 
@@ -111,7 +129,7 @@ export function broadcastStreamProgress(
     streamId,
     vestedAmount,
     percentComplete,
-    timestamp: Date.now(),
+    timestamp,
   };
 
   const data = JSON.stringify(message);
@@ -138,7 +156,7 @@ export function broadcastStreamProgress(
 export function broadcastStreamEvent(
   streamId: string,
   eventType: string,
-  data?: Record<string, any>,
+  data?: Record<string, unknown>,
 ): void {
   if (!wss) {
     return;
