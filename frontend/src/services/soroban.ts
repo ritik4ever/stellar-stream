@@ -43,10 +43,13 @@ export interface ClaimResponse {
 
 export class SorobanClaimError extends Error {
   code: string;
-  constructor(message: string, code: string) {
+  /** Transaction hash or local reference when the submission outcome is unknown. */
+  transactionReference?: string;
+  constructor(message: string, code: string, transactionReference?: string) {
     super(message);
     this.name = "SorobanClaimError";
     this.code = code;
+    this.transactionReference = transactionReference;
   }
 }
 
@@ -78,6 +81,38 @@ function normalizeSignedXdr(signed: FreighterSignedTransaction): string {
     );
   }
   return xdr;
+}
+
+function bytesToHex(value: unknown): string | undefined {
+  if (typeof value === "string" && value.length > 0) return value;
+  if (value && typeof value === "object") {
+    const length = (value as { length?: unknown }).length;
+    if (typeof length === "number") {
+      const bytes = value as ArrayLike<number>;
+      let hex = "";
+      for (let i = 0; i < length; i++) {
+        hex += Number(bytes[i]).toString(16).padStart(2, "0");
+      }
+      if (hex) return hex;
+    }
+    if (typeof (value as { toString?: unknown }).toString === "function") {
+      const text = String(value);
+      if (/^[0-9a-fA-F]+$/.test(text)) return text;
+    }
+  }
+  return undefined;
+}
+
+function deriveTransactionReference(transaction: unknown): string | undefined {
+  try {
+    const maybeTransaction = transaction as { hash?: () => unknown };
+    if (typeof maybeTransaction?.hash === "function") {
+      return bytesToHex(maybeTransaction.hash());
+    }
+  } catch {
+    // Fall back to a local reference in useClaimStream.
+  }
+  return undefined;
 }
 
 function toContractI128Amount(amount: number): bigint {
@@ -238,6 +273,7 @@ async function submitClaim(
     throw new SorobanClaimError(
       "Soroban RPC rejected the claim transaction.",
       "TRANSACTION_SUBMISSION_FAILED",
+      transactionReference,
     );
   }
 

@@ -238,4 +238,19 @@ describe("claimStream", () => {
     expect(response.result.txHash).toBe(TX_HASH);
     expect(response.history).toEqual([]);
   });
+
+  it("exposes the signed transaction reference when acknowledgement is lost", async () => {
+    sendTransaction.mockRejectedValueOnce(new Error("Failed to fetch"));
+
+    const { claimStream } = await import("./soroban");
+
+    await expect(claimStream("1", "GRECIPIENT", 500, "USDC")).rejects.toMatchObject(
+      {
+        name: "SorobanClaimError",
+        code: "TRANSACTION_OUTCOME_UNKNOWN",
+        transactionReference: "abcd",
+      },
+    );
+    expect(reconcileStreamMock).not.toHaveBeenCalled();
+  });
 });

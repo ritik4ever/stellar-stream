@@ -221,6 +221,63 @@ describe("useClaimStream", () => {
     expect(onFailure).toHaveBeenCalledWith("123", "Claim failed. Please try again.");
   });
 
+  it("marks the claim unknown with a transaction reference and blocks duplicates", async () => {
+    const { resetOfflineTransactionGuard } = await import(
+      "../services/offlineTransactionGuard"
+    );
+    resetOfflineTransactionGuard();
+
+    const onSuccess = vi.fn();
+    const onFailure = vi.fn();
+    const unknownError = Object.assign(new Error("Connection lost before acknowledgement"), {
+      code: "TRANSACTION_OUTCOME_UNKNOWN",
+      transactionReference: "tx-ref-unknown-1",
+    });
+    mockClaimStream.mockRejectedValueOnce(unknownError);
+
+    const { result, unmount } = renderHook(() => useClaimStream(onSuccess, onFailure));
+
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+    });
+
+    act(() => {
+      result.current.claim({
+        streamId: "123",
+        recipientAddress: "GTEST123456789",
+        amount: 100,
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.claimState.status).toBe("unknown");
+      expect(result.current.claimState.error).toBe(
+        "Connection lost before acknowledgement",
+      );
+      expect(result.current.claimState.transactionReference).toBe(
+        "tx-ref-unknown-1",
+      );
+    });
+    expect(onFailure).toHaveBeenCalledWith(
+      "123",
+      "Connection lost before acknowledgement",
+    );
+    expect(onSuccess).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.claim({
+        streamId: "123",
+        recipientAddress: "GTEST123456789",
+        amount: 100,
+      });
+    });
+    expect(mockClaimStream).toHaveBeenCalledTimes(1);
+
+    unmount();
+    resetOfflineTransactionGuard();
+    window.dispatchEvent(new Event("online"));
+  });
+
   it("prevents API call when amount is 0", async () => {
     const onSuccess = vi.fn();
     const onFailure = vi.fn();
